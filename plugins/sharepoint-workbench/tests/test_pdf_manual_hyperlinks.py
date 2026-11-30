@@ -9,7 +9,11 @@ SCRIPTS = Path(__file__).resolve().parents[1] / ".apm/skills/converting-pdf-for-
 
 
 def test_pdf_uri_and_internal_citation_preserve_targets(tmp_path):
-    from reportlab.pdfgen import canvas
+    try:
+        from reportlab.pdfgen import canvas
+        import pdfplumber  # noqa: F401
+    except ImportError as exc:
+        raise unittest.SkipTest("reportlab and pdfplumber are required") from exc
     sys.path.insert(0, str(SCRIPTS))
     spec = importlib.util.spec_from_file_location("manual_convert", SCRIPTS / "convert_pdf.py")
     convert = importlib.util.module_from_spec(spec)

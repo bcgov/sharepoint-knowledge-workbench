@@ -94,3 +94,5 @@ Persistent tracking of architectural friction, structural anomalies, and unclose
 - OBSERVED, Status: RESOLVED locally (2026-11-30) - PDF publication produced empty sidebar navigation until the shared JavaScript ran, while link checks passed. Retained the accessible page-specific menu as a fallback and added publication regression checks; live viewer verification remains pending.
 
 - OBSERVED, Status: RESOLVED locally (2026-11-30) - PDF URI annotations and internal page citations were lost during text extraction, while long URLs overflowed index cards and generated-link checks still passed. Preserve supported text annotations, report unsupported and unmatched annotations for review, and wrap card content; live verification remains pending.
+
+- OBSERVED, Status: RESOLVED locally (2026-11-30) - The PDF annotation fixture depends on optional reportlab and pdfplumber packages. Skip the fixture when either dependency is unavailable rather than failing unrelated test environments.
