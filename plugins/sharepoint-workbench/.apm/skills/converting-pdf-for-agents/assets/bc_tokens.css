@@ -4,7 +4,7 @@
    Design tokens v5.1.0, component library 0.9.0 (as of Nov 2026). Re-check both pages and edit here only.
    Loaded by scripts/render_outputs.py and scripts/build_html_fallback.py, which write it at the top of the
    generated style.css, so every built site is self-contained and works offline.
-   NOT included: the B.C. logo / BC Mark. Add it from the official Visual Identity Program assets if required.
+   The B.C. logo is supplied separately in bc-logo.png.
    ========================================================================================== */
 :root{
   /* typography: BC Sans (modified Noto Sans) is required on new gov digital services; weights 300/400/700 */

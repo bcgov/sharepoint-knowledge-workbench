@@ -27,7 +27,7 @@ Both formats write one page per topic, `images/` (when extractable), a copy of t
 
 - **Images:** `images/<topic-file>-p<page>-<n>.<ext>`. JPEGs saved byte-for-byte; others decoded to PNG (rasterized fallback). Deduplicated by SHA-256; decorative/repeated logos (>= 40% of pages and >= 3 pages) skipped; nearby `Figure/Image N` lines become captions/alt text.
 - **Agent-optimized Markdown (`--format agent-md`):** `index.md`, `01-<topic>.md ...` (YAML front matter: `type, topic_id, title, source_file, source_title, page_start, page_end, topic_number, topic_count, parent_topic, previous, next, summary, keywords, tables, images, images_not_extracted, topic_source`), `chunks.jsonl` (retrieval chunks, tables never split), `images/`, `validation.md`.
-- **Formatted HTML (`--format html`):** `index.html` (cover + topic card grid), `01-<topic>.html ...` (navigation bar, accordion sidebar, breadcrumbs, summary callout, "On this page" list, content, prev/next buttons, footer), `images/`, `style.css` (from `assets/`), `validation.html`. Works offline with zero scripts.
+- **Formatted HTML (`--format html`):** `index.html` (cover + topic card grid), `01-<topic>.html ...` (white B.C. logo and title header, navigation bar, accordion sidebar, breadcrumbs, summary callout, "On this page" list, content, prev/next buttons, footer), `images/`, `style.css` (from `assets/`), `validation.html`. Works offline with zero scripts.
 
 ## B.C. Design System reference
 

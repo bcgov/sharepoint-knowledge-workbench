@@ -88,3 +88,5 @@ Persistent tracking of architectural friction, structural anomalies, and unclose
 - Status: RESOLVED
 
 - OBSERVED, Status: OPEN (2026-11-30) - Commit hook rejected a core-logic commit even with its suggested 'Evolution-Check: none' trailer; a staged map-debt entry was required. Investigate whether the pre-commit hook can inspect a commit message and align its guidance with enforcement.
+
+- OBSERVED, Status: RESOLVED (2026-11-30) - PDF HTML self-tests treated the new decorative B.C. header logo as an extracted PDF image. Updated the assertions to distinguish content images under images/ from the header logo; 98/98 checks pass.

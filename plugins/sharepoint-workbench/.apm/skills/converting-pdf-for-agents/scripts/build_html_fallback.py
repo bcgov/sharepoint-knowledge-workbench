@@ -23,6 +23,7 @@ ORG=A.org; DATE=A.doc_date; INTRO=A.intro; IMGALT=A.img_alt
 PDFNAME=re.sub(r'[#%*:<>?\\|"~&{}]','-',os.path.basename(SRC)); PDFREF=quote(PDFNAME)
 shutil.rmtree(OUT,ignore_errors=True); os.makedirs(OUT+'/images')
 shutil.copy(SRC,OUT+'/'+PDFNAME)
+shutil.copy(os.path.join(HERE,'..','assets','bc-logo.png'),OUT+'/bc-logo.png')
 E=html.escape
 def slug(s): return re.sub(r'[^a-z0-9]+','-',s.lower()).strip('-')[:50] or 'topic'
 def asset(name):
@@ -132,7 +133,7 @@ def navhtml(cur):
     for ch,ts in groups.items():
         op=' open' if cur and cur['chapter']==ch else ''
         s+=f'<details{op}><summary>{E(ch)}</summary>'+''.join(f'<a href="{t["file"]}"'+(' aria-current="page"' if t is cur else '')+f'>{E(t["title"])}</a>' for t in ts)+'</details>'
-    return '<nav class="toc" aria-label="Contents"><a href="index.html"'+(' aria-current="page"' if cur is None else '')+f'>Home</a>{s}</nav>'
+    return '<nav class="toc" aria-label="Contents"><a href="index.html"'+(' aria-current="page"' if cur is None else '')+f'>Manual Home</a>{s}</nav>'
 def page(title,inner,cur=None):
     org=f'<span class="org">{E(ORG)}</span>' if ORG else ''
     when=f' ({E(DATE)})' if DATE else ''
@@ -140,7 +141,8 @@ def page(title,inner,cur=None):
     return f"""<!DOCTYPE html>
 <html lang="en-CA"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{E(title)} - {E(TITLE)}</title><link rel="stylesheet" href="style.css"></head><body>
 <a class="skip" href="#main">Skip to main content</a>
-<div class="subheader"><div class="in"><a href="index.html">Guide Home</a><a href="{PDFREF}">Original PDF</a></div></div>
+<header class="bc"><div class="in"><img class="bc-logo" src="bc-logo.png" alt="Government of British Columbia"><span class="manual-title">{E(TITLE)}</span>{org}</div></header>
+<div class="subheader"><div class="in"><a href="index.html">Manual Home</a><a href="{PDFREF}">Original PDF</a></div></div>
 <div class="layout">{navhtml(cur)}<main id="main">{inner}</main></div>
 <footer class="bc"><div class="in">{forg}HTML version of {E(TITLE)}{when}. The PDF is the source of record.</div></footer></body></html>
 """
@@ -148,7 +150,7 @@ for i,t in enumerate(topics):
     pr=topics[i-1] if i else None; nx=topics[i+1] if i<len(topics)-1 else None
     rng=f'{t["pages"][0]}\u2013{t["pages"][-1]}' if len(t['pages'])>1 else str(t['pages'][0])
     bh,hs=body_html(t['body'])
-    crumbs=f'<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Guide Home</a></li><li>{E(t["chapter"])}</li><li aria-current="page">{E(t["title"])}</li></ol></nav>'
+    crumbs=f'<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Manual Home</a></li><li>{E(t["chapter"])}</li><li aria-current="page">{E(t["title"])}</li></ol></nav>'
     onp=('<nav class="onpage" aria-label="On this page"><strong>On this page</strong><ul>'+''.join(f'<li><a href="#s{j+1}">{E(h)}</a></li>' for j,h in enumerate(hs))+'</ul></nav>') if len(hs)>1 else ''
     inner=crumbs+f'<h1>{E(t["title"])}</h1><p class="meta">Source: PDF page {rng}. <a href="{PDFREF}#page={t["pages"][0]}">Open in the PDF</a></p>'+onp+bh
     inner+='<nav class="pn" aria-label="Previous and next topic"><span>'+(f'<a class="btn sec" href="{pr["file"]}">\u2190 {E(pr["title"])}</a>' if pr else '')+'</span><span>'+(f'<a class="btn" href="{nx["file"]}">{E(nx["title"])} \u2192</a>' if nx else '')+'</span></nav>'

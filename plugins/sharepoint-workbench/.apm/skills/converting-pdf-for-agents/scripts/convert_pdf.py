@@ -1101,7 +1101,7 @@ def cmd_publish(a):
         return lbl, path
 
     if getattr(a, "site_home", "") or getattr(a, "parent", []):
-        print("WARNING: --site-home and --parent are ignored; navigation now uses Guide Home.")
+        print("WARNING: --site-home and --parent are ignored; navigation now uses Manual Home.")
     nav_ancestors = []
     ancestor_links = []
     for lbl, target_rel in nav_ancestors:

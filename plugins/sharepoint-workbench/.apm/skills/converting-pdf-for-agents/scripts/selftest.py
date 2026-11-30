@@ -119,7 +119,7 @@ def extra_cases(work, topics_for):
         check(f"no-image PDF ({fmt}): no images/ folder and no image entries", not os.path.exists(os.path.join(d, "images"))
               and not [f for f in json.load(open(os.path.join(d, "manifest.json")))["files"] if f["kind"] == "image"])
         pages = "".join(open(os.path.join(d, f), encoding="utf-8").read() for f in os.listdir(d) if f[:2].isdigit())
-        check(f"no-image PDF ({fmt}): no image references or 'not extracted' markers", "![" not in pages and "<img" not in pages and "not extracted" not in pages)
+        check(f"no-image PDF ({fmt}): no image references or 'not extracted' markers", "![" not in pages and '<img src="images/' not in pages and "not extracted" not in pages)
     sample = os.path.join(ex, "sample-handbook.pdf")
     t = topics_for(sample, "sample")
     rc, rep, se = build(sample, t, os.path.join(work, "vec"), "agent-md", "--vector-figures")
@@ -133,7 +133,7 @@ def extra_cases(work, topics_for):
     pages = "".join(open(os.path.join(od, f), encoding="utf-8").read() for f in sorted(os.listdir(od)) if f[:2].isdigit()) if od else ""
     check("--no-images: nothing extracted, no images/ folder, pages say 'not extracted'",
           rc == 0 and rep["images"]["placed"] == 0 and rep["images"]["extraction_off"]
-          and not os.path.exists(os.path.join(od, "images")) and "not extracted" in pages and "<img" not in pages, str(rep.get("images")))
+          and not os.path.exists(os.path.join(od, "images")) and "not extracted" in pages and '<img src="images/' not in pages, str(rep.get("images")))
     rc, rep, se = build(sample, t, os.path.join(work, "bigmin"), "agent-md", "--min-image-px", "280")
     check("--min-image-px 280 skips the 260 px-high photo, keeps the 300 px-high chart (2 placed)",
           rep.get("images", {}).get("placed") == 2 and rep["images"]["unique_files"] == 1, str(rep.get("images")))
@@ -208,8 +208,8 @@ def main():
             check("html: style.css carries the B.C. Design System tokens and BC Sans stack",
                   all(x in css for x in ("--blue:#013366", "--gold:#FCBA19", '"BC Sans","Noto Sans",Verdana,Arial,sans-serif', "--focus:#2E5DD7")))
             allhtml = "".join(open(os.path.join(d, hf), encoding="utf-8").read() for hf in topic_files + ["index.html"])
-            check("html: guide navigation, footer, skip link and breadcrumb present",
-                  all(x in allhtml for x in ('<a href="index.html">Guide Home</a>', 'class="subheader"', '<footer class="bc">', 'class="skip"', 'aria-label="Breadcrumb"', 'aria-current="page"')) and '<header class="bc">' not in allhtml)
+            check("html: manual navigation, footer, skip link and breadcrumb present",
+                  all(x in allhtml for x in ('<a href="index.html">Manual Home</a>', 'class="subheader"', '<footer class="bc">', 'class="skip"', 'aria-label="Breadcrumb"', 'aria-current="page"')) and '<header class="bc">' in allhtml and 'src="bc-logo.png"' in allhtml)
         lc = check_links.check_output(d)
         check(f"{fmt}: check_links.py passes (files, anchors, PDF pages, one h1, no skipped levels)", lc["ok"], str(lc["broken"][:2] + lc["heading_problems"][:2]))
         check(f"{fmt}: validation.json records the link check", json.load(open(os.path.join(d, "validation.json")))["link_check"]["status"] == "PASS")
