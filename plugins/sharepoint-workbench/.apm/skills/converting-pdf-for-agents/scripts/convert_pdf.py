@@ -1166,7 +1166,7 @@ def cmd_publish(a):
                     text = re.sub(r'\b(href|src)="([^"]*)"', rewrite, text)
                 if toc_template is not None:
                     text = toc_re.sub(
-                        lambda _m: f'<nav class="toc" aria-label="Contents" data-current="{render_outputs._html.escape(rel, quote=True)}"></nav><script src="{toc_js_rel}"></script>',
+                        lambda m: f'<nav class="toc" aria-label="Contents" data-current="{render_outputs._html.escape(rel, quote=True)}">{m.group(1)}</nav><script src="{toc_js_rel}"></script>',
                         text,
                         count=1,
                     )
