@@ -261,6 +261,10 @@ try {
             if ($refFolder) { [void]$foldersToInspect.Add($refFolder) }
         }
     }
+    if ($plan.PSObject.Properties['logo_reference'] -and $plan.logo_reference) {
+        $logoFolder = ($plan.logo_reference -replace '/[^/]+$', '').Trim('/')
+        if ($logoFolder) { [void]$foldersToInspect.Add($logoFolder) }
+    }
 
     $onlineMap = @{}
     foreach ($folderKey in $foldersToInspect) {

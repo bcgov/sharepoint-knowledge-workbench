@@ -298,7 +298,8 @@ def md_to_html(md):
                     stack.append((indent, "</ul>"))
                 else:
                     kind = 'type="a" ' if marker[0].isalpha() else ""
-                    start = f'start="{marker[:-1]}" ' if marker[0].isdigit() and marker[:-1] != "1" else ""
+                    number = ord(marker[0].lower()) - ord('a') + 1 if marker[0].isalpha() else int(marker[:-1])
+                    start = f'start="{number}" ' if number != 1 else ""
                     out.append(f"<ol {kind}{start}>".replace(" >", ">"))
                     stack.append((indent, "</ol>"))
             out.append(f"<li>{inline(text)}</li>")

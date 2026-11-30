@@ -79,7 +79,7 @@ def clean_cell(c):
     return re.sub(r"\s+", " ", str(c or "")).strip()
 
 
-def find_tables(page):
+def find_tables(page, include_columns=False):
     """Ruled tables on a page as [(bbox, rows)]; tables with fewer than 2 rows or 2 columns are ignored."""
     out = []
     try:
@@ -87,7 +87,12 @@ def find_tables(page):
             rows = [[clean_cell(c) for c in r] for r in t.extract() if r and any(clean_cell(c) for c in r)]
             if len(rows) >= 2 and max(len(r) for r in rows) >= 2:
                 width = max(len(r) for r in rows)
-                out.append((t.bbox, [r + [""] * (width - len(r)) for r in rows]))
+                data = (t.bbox, [r + [""] * (width - len(r)) for r in rows])
+                if include_columns:
+                    def columns(row):
+                        return [(c[0], c[2]) if c else None for c in row.cells]
+                    data += (columns(t.rows[0]), columns(t.rows[-1]))
+                out.append(data)
     except Exception:  # noqa: BLE001  (a table the library cannot parse stays as plain text lines)
         return []
     return out
@@ -339,11 +344,11 @@ def extract_lines(pdf_path):
                 elif "Link" in str(annot.get("data", {}).get("Subtype", "")):
                     link_stats["unsupported"] += 1
             words = page.extract_words(extra_attrs=["size", "fontname"], keep_blank_chars=False)
-            tables = find_tables(page)
+            tables = find_tables(page, include_columns=True)
             if tables:
                 words = [w for w in words if not any(
                     b[0] - 1 <= (w["x0"] + w["x1"]) / 2 <= b[2] + 1 and b[1] - 1 <= (w["top"] + w["bottom"]) / 2 <= b[3] + 1
-                    for b, _ in tables)]
+                    for b, _, _, _ in tables)]
             rows = []
             for w in sorted(words, key=lambda w: (round(w["top"]), w["x0"])):
                 if rows and abs(rows[-1][-1]["top"] - w["top"]) <= 3:
@@ -363,10 +368,11 @@ def extract_lines(pdf_path):
                               "top": min(w["top"] for w in row), "bottom": max(w["bottom"] for w in row),
                               "x0": min(w["x0"] for w in row), "h": float(page.height)})
                 count += len(text)
-            for bbox, trows in tables:
+            for bbox, trows, first_cols, last_cols in tables:
                 lines.append({"page": pno, "text": table_to_md(trows), "size": 0, "bold": False, "top": bbox[1],
                               "bottom": bbox[3], "x0": bbox[0], "h": float(page.height), "level": 0,
-                              "synthetic": True, "table": True, "rows": trows})
+                              "synthetic": True, "table": True, "rows": trows,
+                              "columns_first": first_cols, "columns_last": last_cols})
             page_lines = [l for l in lines if l["page"] == pno]
             page_lines.sort(key=lambda l: l["top"])
             lines[:] = [l for l in lines if l["page"] != pno] + page_lines
@@ -562,6 +568,36 @@ def cmd_check(_a):
     sys.exit(0 if res["pdfplumber"] else 1)
 
 
+def topic_quality(rows, lines, page_count):
+    """Flag suspicious structure for human/AI review; never discard the candidate topics."""
+    flags = []
+    titles = Counter(norm(r['title']) for r in rows if r.get('title'))
+    duplicates = [title for title, count in titles.items() if count > 1]
+    if duplicates:
+        flags.append(f"Duplicate topic titles: {', '.join(duplicates[:8])}")
+    long_titles = [r['title'] for r in rows if len(r.get('title', '')) > 80]
+    if long_titles:
+        flags.append(f"Long topic titles (over 80 characters): {len(long_titles)}")
+    unfinished = [r['title'] for r in rows if re.search(r'\b(and|or|of|the|to|for|with)\s*$', r.get('title', ''), re.I)]
+    if unfinished:
+        flags.append(f"Possibly unfinished topic titles: {len(unfinished)}")
+    pages = sorted({r['start_page'] for r in rows if r.get('start_page')})
+    gaps = [(a, b) for a, b in zip(pages, pages[1:]) if b - a >= max(12, page_count * .3)]
+    if gaps:
+        flags.append(f"Large gap between topic start pages: {gaps[:5]}")
+    doubled = sorted({l['page'] for l in lines if re.search(r'(?:([A-Za-z])\1){5,}', l.get('text', ''))})
+    if doubled:
+        flags.append(f"Possible duplicated characters in extracted text on pages: {doubled[:30]}")
+    toc_pages = [l['page'] for l in lines if norm(l.get('text', '')) in ('contents', 'table of contents')]
+    if toc_pages:
+        start = toc_pages[0]
+        toc = [m.group(1).strip() for l in lines if start <= l['page'] <= start + 2
+               for m in [re.match(r'^(.*?\S)\s*[._…·]{3,}\s*(?:\d+|[ivxlcdm]+)$', l.get('text', ''), re.I)] if m]
+        if len(toc) >= 3 and sum(norm(t) in titles for t in toc) / len(toc) < .5:
+            flags.append("Many printed table-of-contents entries do not match topic titles")
+    return flags
+
+
 def cmd_plan(a):
     lines, n, page_chars, page_images, _link_stats = extract_lines(a.pdf)
     lines = strip_furniture(lines, n)
@@ -587,9 +623,8 @@ def cmd_plan(a):
     rows.sort(key=lambda r: r["start_page"])
     for i, r in enumerate(rows, 1):
         r["topic_no"] = i
-    structured = len(rows) >= 2
-    if not structured:
-        rows = []
+    quality_flags = topic_quality(rows, lines, n) if rows else []
+    structured = len(rows) >= 2 and not quality_flags
     tpath = write_topics(os.path.join(a.work, "topics"), rows)
     digest = os.path.join(a.work, "pages-digest.md")
     with open(digest, "w", encoding="utf-8") as f:
@@ -603,12 +638,12 @@ def cmd_plan(a):
                     f"{' '.join(l['text'] for l in pl)[:per]}\n\n")
     summary = {"pdf": a.pdf, "pages": n, "title": title, "structure": "strong" if structured else "weak",
                "topic_source": source, "topics_found": len(rows), "topics_file": tpath,
-               "digest": digest, "pages_without_text": scanned,
+               "digest": digest, "quality_flags": quality_flags, "pages_without_text": scanned,
                "image_only_pages": image_only_pages(lines, page_images, n)}
     summary["next"] = (
         "Show the topic list to the user for confirmation, then run build." if structured else
-        "Structure is weak: read pages-digest.md, propose topics (set source to ai), write them to the "
-        "topics file, get the user's confirmation, then run build.")
+        "Structure needs review: inspect the proposed topics and pages-digest.md, compare the printed contents "
+        "when present, revise topics as needed, and obtain the user's confirmation before building.")
     with open(os.path.join(a.work, "plan.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
     print(json.dumps(summary, indent=2))
@@ -645,6 +680,41 @@ def toc_to_md(lines, own_title, pdf_name):
     return "\n".join(out).strip() + "\n"
 
 
+def merge_table_continuations(lines, warnings=None):
+    """Join a clearly split final cell, keeping uncertain page-break tables separate."""
+    merged = []
+    for line in lines:
+        previous = merged[-1] if merged else None
+        if previous and previous.get('table') and line.get('table'):
+            prev_page = previous.get('source_pages', [previous['page']])[-1]
+            left, right = previous.get('columns_last', []), line.get('columns_first', [])
+            same_columns = (len(left) == len(right) and len(left) >= 2 and
+                            all(a and b and abs(a[0]-b[0]) <= 2 and abs(a[1]-b[1]) <= 2 for a,b in zip(left,right)))
+            first_row, last_row = line['rows'][0], previous['rows'][-1]
+            nonempty = [i for i, cell in enumerate(first_row) if cell.strip()]
+            continuation = (len(first_row) == len(last_row) and len(nonempty) == 1 and nonempty[0] > 0 and
+                            nonempty[0] == len(first_row)-1 and bool(last_row[nonempty[0]].strip()) and
+                            not re.search(r'[.!?:;]\s*$', last_row[nonempty[0]]) and
+                            bool(re.match(r'^[a-z]', first_row[nonempty[0]].strip())))
+            adjacent_edges = (line['page'] == prev_page + 1 and previous['bottom'] >= .85*previous['h'] and
+                              line['top'] <= .15*line['h'] and same_columns)
+            if adjacent_edges and continuation:
+                copy = dict(previous)
+                copy['rows'] = [r[:] for r in previous['rows']]
+                col = nonempty[0]
+                copy['rows'][-1][col] = copy['rows'][-1][col].rstrip() + ' ' + first_row[col].lstrip()
+                copy['rows'].extend([r[:] for r in line['rows'][1:]])
+                copy['text'] = table_to_md(copy['rows'])
+                copy['source_pages'] = previous.get('source_pages', []) + [line['page']]
+                copy['bottom'], copy['h'], copy['columns_last'] = line['bottom'], line['h'], line['columns_last']
+                merged[-1] = copy
+                continue
+            if adjacent_edges and warnings is not None:
+                warnings.append(f"Possible table continuation across PDF pages {prev_page}–{line['page']} was left separate; review against the source.")
+        merged.append(line)
+    return merged
+
+
 def body_to_md(lines, own_title, topic_level, pdf_name):
     """Convert the lines of one topic to Markdown: paragraphs, nested lists, sub-headings, page links."""
     if is_toc_title(own_title):
@@ -673,15 +743,36 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
             parts.append(t)
 
     cur_page = lines[0]["page"] if lines else None
+    pending_pages = []
+    def emit_pending():
+        for page in pending_pages:
+            blank()
+            out.extend([f"*Source: [PDF page {page}]({pdf_ref(pdf_name, page)})*", ""])
+        pending_pages.clear()
     last_h = 1                                    # level of the previous heading; the topic title is the H1
     for l in lines:
         t = l["text"]
         if l["page"] != cur_page:
+            old = re.search(r'([a-z]|\d{1,2})[.)]\s*$', cur['prefix'], re.I) if cur and cur['kind'] == 'item' else None
+            new = re.match(r'^([a-z]|\d{1,2})[.)]\s+', t, re.I)
+            consecutive = (old and new and abs(l.get('x0', 0) - (prev or {}).get('x0', 0)) <= 3 and
+                           ((old[1].isdigit() and new[1].isdigit() and int(new[1]) == int(old[1])+1) or
+                            (old[1].isalpha() and new[1].isalpha() and ord(new[1].lower()) == ord(old[1].lower())+1)))
             flush()
-            blank()
             cur_page = l["page"]
-            out.extend([f"*Source: [PDF page {cur_page}]({pdf_ref(pdf_name, cur_page)})*", ""])
-            prev, stack = None, []
+            if consecutive:
+                pending_pages.append(cur_page)
+            else:
+                emit_pending()
+                blank()
+                out.extend([f"*Source: [PDF page {cur_page}]({pdf_ref(pdf_name, cur_page)})*", ""])
+                prev, stack = None, []
+        elif pending_pages and not BULLET.match(t):
+            gap = l['top'] - prev['bottom'] if prev and prev['page'] == l['page'] else 0
+            if l.get('synthetic') or l.get('level') or not (cur and cur['kind'] == 'item' and gap <= l['size'] * .9):
+                flush()
+                emit_pending()
+                prev, stack = None, []
         if l.get("toc_title"):
             flush()
             if out and out[-1] and not out[-1].startswith("- "):
@@ -693,6 +784,9 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
             flush()
             blank()
             out.extend([t if l.get("synthetic") else f"*{t}*", ""])
+            for page in l.get('source_pages', []):
+                out.extend([f"*Source: [PDF page {page}]({pdf_ref(pdf_name, page)})*", ""])
+                cur_page = page
             prev, stack = None, []
             continue
         if l["level"]:
@@ -725,6 +819,7 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
                 cur = {"kind": "para", "text": [l.get("linked_text", t)], "prefix": ""}
         prev = l
     flush()
+    emit_pending()
     return "\n".join(out).strip() + "\n"
 
 
@@ -774,11 +869,12 @@ def cmd_build(a):
     bounds = starts + [len(lines)]
     entries = []
     for i, t in enumerate(topics):
-        seg = lines[bounds[i]:bounds[i + 1]]
-        pages = sorted({l["page"] for l in seg}) or [t["start_page"]]
+        original_seg = lines[bounds[i]:bounds[i + 1]]
+        seg = merge_table_continuations(original_seg, warnings)
+        pages = sorted({l["page"] for l in original_seg}) or [t["start_page"]]
         entries.append({"title": t["title"], "level": t["level"], "source": t["source"] or "unspecified",
                         "start_page": pages[0], "end_page": pages[-1],
-                        "chars": sum(chars_of(l) for l in seg),
+                        "chars": sum(chars_of(l) for l in original_seg),
                         "images": sum(1 for l in seg if l.get("image")),
                         "images_missing": sum(1 for l in seg if l.get("synthetic") and not l.get("table") and not l.get("image")),
                         "tables": sum(1 for l in seg if l.get("table")), "seg": seg, "file": None})
@@ -1089,10 +1185,28 @@ def cmd_publish(a):
     pages_rel = posix(a.pages_path) or f"{posix(a.pages_library)}/{folder}"
     assets_rel = posix(a.assets_path) or f"{posix(a.assets_library)}/{folder}"
     pdf_rel = posix(a.pdf_path) if a.pdf_path else f"{assets_rel}/{pdf_name}"
+    logo_rel = unquote(a.logo_path).replace("\\", "/").strip("/") if a.logo_path else ""
+    if a.logo_width and (not logo_rel or not 24 <= a.logo_width <= 480):
+        sys.exit("ERROR: --logo-width requires --logo-path and must be between 24 and 480 pixels")
+    if logo_rel:
+        if (not a.logo_alt.strip() or re.match(r"^[a-z]+:", logo_rel, re.I) or
+                any(part in ("", ".", "..") for part in logo_rel.split("/")) or
+                any(c in logo_rel for c in "?#:\x00") or
+                not re.search(r"\.(png|jpe?g|gif|webp)$", logo_rel, re.I)):
+            sys.exit("ERROR: --logo-path must be a site-relative PNG, JPEG, GIF or WebP path without traversal; --logo-alt is required")
+        if logo_rel.lower().startswith(pages_rel.lower() + "/"):
+            sys.exit("ERROR: the logo must not be inside the generated pages folder")
+        if logo_rel.lower().startswith(assets_rel.lower() + "/") and logo_rel.lower() != (assets_rel + "/bc-logo.png").lower():
+            sys.exit("ERROR: choose a logo outside this manual's generated assets folder, or its bc-logo.png")
     root = unique_dir(a.site_root) if os.path.exists(a.site_root) and os.listdir(a.site_root) else a.site_root
     pages_dir, assets_dir = os.path.join(root, pages_rel), os.path.join(root, assets_rel)
     os.makedirs(pages_dir, exist_ok=True)
     os.makedirs(assets_dir, exist_ok=True)
+    if logo_rel:
+        logo_placeholder = os.path.join(root, *logo_rel.split("/"))
+        os.makedirs(os.path.dirname(logo_placeholder), exist_ok=True)
+        if not os.path.exists(logo_placeholder):
+            open(logo_placeholder, "ab").close()  # reference only, not an upload or proof the online logo exists
     html_files = {f for f in os.listdir(src) if f.endswith(".html")}
     rel_from_pages = lambda target: os.path.relpath(os.path.join(root, target), pages_dir).replace(os.sep, "/")
     pdf_href = quote(rel_from_pages(pdf_rel), safe="/.")
@@ -1210,6 +1324,12 @@ def cmd_publish(a):
                     text = link_re.sub(lambda m: "<style>\n" + css_text + "\n</style>", text, count=1)
                 if not head_css:
                     text = re.sub(r'\b(href|src)="([^"]*)"', rewrite, text)
+                if logo_rel:
+                    logo_href = quote(rel_from_pages(logo_rel), safe="/.-_~")
+                    logo_style = f' style="width:{a.logo_width}px;max-width:100%;height:auto"' if a.logo_width else ''
+                    logo_img = (f'<img class="bc-logo" src="{logo_href}" '
+                                f'alt="{render_outputs._html.escape(a.logo_alt.strip(), quote=True)}"{logo_style}>')
+                    text = re.sub(r'<img class="bc-logo"[^>]*>', lambda _m: logo_img, text, count=1)
                 if toc_template is not None:
                     text = toc_re.sub(
                         lambda m: f'<nav class="toc" aria-label="Contents" data-current="{render_outputs._html.escape(rel, quote=True)}">{m.group(1)}</nav><script src="{toc_js_rel}"></script>',
@@ -1220,6 +1340,8 @@ def cmd_publish(a):
                     f.write(text)
                 plan.append({"local": f"{pages_rel}/{rel}", "library": pages_rel.split("/")[0],
                              "folder": "/".join(pages_rel.split("/")[1:]), "file": rel})
+            elif rel == "bc-logo.png" and logo_rel:
+                continue                                   # don't overwrite the user's site-hosted logo
             elif rel == "style.css" and ds:
                 continue                                   # replaced by the shared <ds>/manuals.css
             elif rel == pdf_name and a.pdf_path:
@@ -1239,7 +1361,7 @@ def cmd_publish(a):
         plan.append({"local": f"{ds}/manuals.css", "library": ds.split("/")[0], "folder": "/".join(ds.split("/")[1:]),
                      "file": "manuals.css", "shared": True})
     lc = check_links.check_output(root, pdf_copied=True, pdf_pages=n_pages)
-    out = {"design_system": ds or None, "shared_refs": shared_refs, "status": "PASS" if lc["ok"] else "FAIL", "site_root": root, "pages_path": pages_rel,
+    out = {"design_system": ds or None, "shared_refs": shared_refs, "logo_reference": logo_rel or None, "status": "PASS" if lc["ok"] else "FAIL", "site_root": root, "pages_path": pages_rel,
            "assets_path": assets_rel, "pdf_link": pdf_rel, "pdf_already_on_site": bool(a.pdf_path),
            "upload": plan, "reference_only": reference_only,
            "counts": {"pages": sum(1 for p in plan if p["local"].startswith(pages_rel + "/")),
@@ -1304,6 +1426,12 @@ def cmd_verify(a):
             missing.append(f"{ref}: linked PDF not found on the site (pages link to it)")
         elif here[name] is not None and here[name] != os.path.getsize(os.path.join(root, ref)):
             warns.append(f"{ref}: the site copy differs in size from the PDF that was converted (page links may point at different content)")
+    logo_ref = plan.get("logo_reference")
+    if logo_ref:
+        folder, name = os.path.dirname(logo_ref).replace("\\", "/"), os.path.basename(logo_ref)
+        checked += 1
+        if name not in online.get(folder, {}):
+            missing.append(f"{logo_ref}: referenced logo not found on the site")
     if not any(v is not None for v in level.values()):
         warns.append("the online listing has no 'level' values, so check-in was NOT verified: list with $select=name,size,file,publication")
     ok = not missing and not size_diff and not not_published
@@ -1353,6 +1481,9 @@ def main():
     u.add_argument("--no-design-system", action="store_true", help="no shared design system: styles are embedded in every page")
     u.add_argument("--ds-tokens", default="colors_and_type.css", help="tokens/fonts stylesheet inside --design-system (default colors_and_type.css; '' to skip)")
     u.add_argument("--ds-logo", default="icons/bc-logo.png", help="legacy option; no logo is displayed in the manual")
+    u.add_argument("--logo-path", default="", help="existing site-relative PNG/JPEG/GIF/WebP logo path; referenced, not uploaded")
+    u.add_argument("--logo-alt", default="", help="accessible name for --logo-path (required with a custom logo)")
+    u.add_argument("--logo-width", type=int, default=0, help="optional custom-logo width in pixels (24-480); height stays automatic")
     u.add_argument("--link-css", action="store_true", help="link style.css from Site Assets instead of embedding it in every page (embedding is the default: SharePoint's file viewer does not load linked stylesheets)")
     u.add_argument("--site-home", default="", help="legacy ignored option: 'Label|SitePages/TopicHome.aspx'")
     u.add_argument("--parent", action="append", default=[], help="legacy ignored option (repeatable): 'Label|SitePages/Manuals/CEIS/index.html'")
