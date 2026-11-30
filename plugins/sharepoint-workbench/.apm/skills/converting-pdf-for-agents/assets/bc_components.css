@@ -7,11 +7,11 @@ body{margin:0;font-family:var(--bc-font);font-size:var(--fs-body);line-height:va
 a{color:var(--link)}a:hover{color:var(--blue-hover)}
 :focus-visible{outline:3px solid var(--focus);outline-offset:2px}
 .skip{position:absolute;left:-999px;background:#fff;color:var(--blue);padding:.5rem 1rem;z-index:10}.skip:focus{left:0}
-header.bc{background:var(--blue);border-bottom:2px solid var(--gold);color:var(--on-dark)}
+header.bc{background:#fff;border-bottom:2px solid var(--gold);color:var(--text)}
 header.bc .in{max-width:80rem;margin:0 auto;padding:.75rem 1rem;display:flex;align-items:center;gap:1rem;flex-wrap:wrap}
-header.bc a{color:var(--on-dark);text-decoration:none;font-weight:700;font-size:var(--fs-h5)}
-header.bc a:focus-visible{outline-color:var(--on-dark)}
-header.bc .org{font-size:var(--fs-small);font-weight:400;color:var(--on-dark2);margin-left:auto}
+header.bc .bc-logo{width:100px;height:auto;display:block}
+header.bc .manual-title{border-left:1px solid var(--border);padding-left:1rem;font-weight:700;font-size:var(--fs-h5)}
+header.bc .org{font-size:var(--fs-small);font-weight:400;color:var(--text);margin-left:auto}
 .subheader{background:var(--bg-blue);border-bottom:1px solid var(--border)}
 .subheader .in{max-width:80rem;margin:0 auto;padding:.5rem 1rem;font-size:var(--fs-small);display:flex;gap:1.25rem;flex-wrap:wrap}
 .subheader a{text-decoration:none;font-weight:700}.subheader a:hover{text-decoration:underline}
