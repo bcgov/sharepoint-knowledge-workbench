@@ -86,3 +86,5 @@ Persistent tracking of architectural friction, structural anomalies, and unclose
 - Severity: M
 - Repeat: NO
 - Status: RESOLVED
+
+- OBSERVED, Status: OPEN (2026-11-30) - Commit hook rejected a core-logic commit even with its suggested 'Evolution-Check: none' trailer; a staged map-debt entry was required. Investigate whether the pre-commit hook can inspect a commit message and align its guidance with enforcement.

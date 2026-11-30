@@ -208,8 +208,8 @@ def main():
             check("html: style.css carries the B.C. Design System tokens and BC Sans stack",
                   all(x in css for x in ("--blue:#013366", "--gold:#FCBA19", '"BC Sans","Noto Sans",Verdana,Arial,sans-serif', "--focus:#2E5DD7")))
             allhtml = "".join(open(os.path.join(d, hf), encoding="utf-8").read() for hf in topic_files + ["index.html"])
-            check("html: header, subheader, footer, skip link and breadcrumb present",
-                  all(x in allhtml for x in ('<header class="bc">', 'class="subheader"', '<footer class="bc">', 'class="skip"', 'aria-label="Breadcrumb"', 'aria-current="page"')))
+            check("html: guide navigation, footer, skip link and breadcrumb present",
+                  all(x in allhtml for x in ('<a href="index.html">Guide Home</a>', 'class="subheader"', '<footer class="bc">', 'class="skip"', 'aria-label="Breadcrumb"', 'aria-current="page"')) and '<header class="bc">' not in allhtml)
         lc = check_links.check_output(d)
         check(f"{fmt}: check_links.py passes (files, anchors, PDF pages, one h1, no skipped levels)", lc["ok"], str(lc["broken"][:2] + lc["heading_problems"][:2]))
         check(f"{fmt}: validation.json records the link check", json.load(open(os.path.join(d, "validation.json")))["link_check"]["status"] == "PASS")
