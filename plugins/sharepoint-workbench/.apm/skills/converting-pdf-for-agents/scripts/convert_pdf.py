@@ -1077,7 +1077,7 @@ def cmd_publish(a):
             manuals_css = f.read() + render_outputs.LOGO_CSS
         with open(os.path.join(root, ds, "manuals.css"), "w", encoding="utf-8") as f:
             f.write(manuals_css)
-        for ref in [x for x in (a.ds_tokens, a.ds_logo) if x]:
+        for ref in [x for x in (a.ds_tokens,) if x]:
             dest = os.path.join(root, ds, ref)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             open(dest, "a").close()               # placeholder so the link check can resolve it; NOT uploaded
@@ -1100,11 +1100,9 @@ def cmd_publish(a):
             sys.exit(f"ERROR: nav target must be 'Label|SiteRelativePath', got: {spec!r}")
         return lbl, path
 
+    if getattr(a, "site_home", "") or getattr(a, "parent", []):
+        print("WARNING: --site-home and --parent are ignored; navigation now uses Guide Home.")
     nav_ancestors = []
-    if getattr(a, "site_home", ""):
-        nav_ancestors.append(_parse_nav(a.site_home))
-    for p_spec in getattr(a, "parent", []) or []:
-        nav_ancestors.append(_parse_nav(p_spec))
     ancestor_links = []
     for lbl, target_rel in nav_ancestors:
         dest = os.path.join(root, target_rel)
@@ -1160,25 +1158,12 @@ def cmd_publish(a):
                     text = f.read()
                 if head_css:
                     text = link_re.sub(lambda m: head_css, text, count=1)
-                    if logo:
-                        text = text.replace('<header class="bc"><div class="in">', '<header class="bc"><div class="in">' + logo, 1)
                     text = re.sub(r'\b(href|src)="([^"]*)"', lambda m: m.group(0) if "/" in m.group(2) and
                                   (ds in unquote(m.group(2))) else rewrite(m), text)
                 elif css_text:   # SharePoint's file viewer renders pages from another address, so a linked stylesheet does not load: embed it
                     text = link_re.sub(lambda m: "<style>\n" + css_text + "\n</style>", text, count=1)
                 if not head_css:
                     text = re.sub(r'\b(href|src)="([^"]*)"', rewrite, text)
-                if ancestor_links:
-                    text = text.replace(
-                        '<div class="subheader"><div class="in"><a href="index.html">Home</a>',
-                        f'<div class="subheader"><div class="in">{sub_prefix}<a href="index.html">Guide Home</a>',
-                        1,
-                    )
-                    text = text.replace(
-                        '<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="index.html">Home</a></li>',
-                        f'<nav class="crumbs" aria-label="Breadcrumb"><ol>{crumb_prefix}<li><a href="index.html">{render_outputs._html.escape(doc_title)}</a></li>',
-                        1,
-                    )
                 if toc_template is not None:
                     text = toc_re.sub(
                         lambda _m: f'<nav class="toc" aria-label="Contents" data-current="{render_outputs._html.escape(rel, quote=True)}"></nav><script src="{toc_js_rel}"></script>',
@@ -1321,10 +1306,10 @@ def main():
     u.add_argument("--design-system", default="", help="ASK THE USER. Site-relative folder of a shared design system to reuse, e.g. SiteAssets/bc-gov-design-system: pages link its tokens css, fonts and logo, and the manual styling is published once there as manuals.css")
     u.add_argument("--no-design-system", action="store_true", help="no shared design system: styles are embedded in every page")
     u.add_argument("--ds-tokens", default="colors_and_type.css", help="tokens/fonts stylesheet inside --design-system (default colors_and_type.css; '' to skip)")
-    u.add_argument("--ds-logo", default="icons/bc-logo.png", help="logo inside --design-system shown in the header (default icons/bc-logo.png; '' for none)")
+    u.add_argument("--ds-logo", default="icons/bc-logo.png", help="legacy option; no logo is displayed in the manual")
     u.add_argument("--link-css", action="store_true", help="link style.css from Site Assets instead of embedding it in every page (embedding is the default: SharePoint's file viewer does not load linked stylesheets)")
-    u.add_argument("--site-home", default="", help="optional site home link for subheader and breadcrumbs: 'Label|SitePages/TopicHome.aspx'")
-    u.add_argument("--parent", action="append", default=[], help="optional parent manual link(s) for subheader and breadcrumbs (repeatable): 'Label|SitePages/Manuals/CEIS/index.html'")
+    u.add_argument("--site-home", default="", help="legacy ignored option: 'Label|SitePages/TopicHome.aspx'")
+    u.add_argument("--parent", action="append", default=[], help="legacy ignored option (repeatable): 'Label|SitePages/Manuals/CEIS/index.html'")
     u.add_argument("--inline-toc", action="store_true", help="keep static per-page <nav class=\"toc\"> HTML instead of extracting a shared SiteAssets/<folder>/toc.js")
     u.add_argument("--include-report", action="store_true", help="also publish internal validation.html and validation.json to SharePoint (omitted by default)")
     g = u.add_mutually_exclusive_group()

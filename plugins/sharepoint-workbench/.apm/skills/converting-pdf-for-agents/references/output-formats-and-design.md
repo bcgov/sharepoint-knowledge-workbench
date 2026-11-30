@@ -27,14 +27,14 @@ Both formats write one page per topic, `images/` (when extractable), a copy of t
 
 - **Images:** `images/<topic-file>-p<page>-<n>.<ext>`. JPEGs saved byte-for-byte; others decoded to PNG (rasterized fallback). Deduplicated by SHA-256; decorative/repeated logos (>= 40% of pages and >= 3 pages) skipped; nearby `Figure/Image N` lines become captions/alt text.
 - **Agent-optimized Markdown (`--format agent-md`):** `index.md`, `01-<topic>.md ...` (YAML front matter: `type, topic_id, title, source_file, source_title, page_start, page_end, topic_number, topic_count, parent_topic, previous, next, summary, keywords, tables, images, images_not_extracted, topic_source`), `chunks.jsonl` (retrieval chunks, tables never split), `images/`, `validation.md`.
-- **Formatted HTML (`--format html`):** `index.html` (cover + topic card grid), `01-<topic>.html ...` (header, subheader, accordion sidebar, breadcrumbs, summary callout, "On this page" list, content, prev/next buttons, footer), `images/`, `style.css` (from `assets/`), `validation.html`. Works offline with zero scripts.
+- **Formatted HTML (`--format html`):** `index.html` (cover + topic card grid), `01-<topic>.html ...` (navigation bar, accordion sidebar, breadcrumbs, summary callout, "On this page" list, content, prev/next buttons, footer), `images/`, `style.css` (from `assets/`), `validation.html`. Works offline with zero scripts.
 
 ## B.C. Design System reference
 
 Mirrors B.C. Design System tokens v5.1.0 / component library 0.9.0 (Nov 2026). All tokens live in `assets/bc_tokens.css`; component styles in `assets/bc_components.css` use `var(--...)` only.
 - **Font:** `"BC Sans","Noto Sans",Verdana,Arial,sans-serif`; weights 300/400/700; body `1rem/1.5`.
 - **Colours:** primary blue `#013366` (hover `#1E5189`, pressed `#01264C`), gold `#FCBA19`, text `#2D2D2D`/`#474543`, link `#255A90`, focus `#2E5DD7`, border `#D8D8D8`. Light-themed only (no dark mode).
-- **Accessibility:** WCAG 2.1 AA (`lang="en-CA"`, skip link, `aria-current`, 4.5:1 contrast, alt text, responsive & print styles). Header is text-only unless `--ds-logo` is supplied.
+- **Accessibility:** WCAG 2.1 AA (`lang="en-CA"`, skip link, `aria-current`, 4.5:1 contrast, alt text, responsive & print styles).
 
 ## Verification & link check
 

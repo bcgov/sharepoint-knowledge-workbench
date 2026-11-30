@@ -378,7 +378,6 @@ def _sidebar(title, entries, current):
 
 def _shell(doc_title, page_title, sidebar, main, pdf_name, description="", crumbs=""):
     desc = f'<meta name="description" content="{_html.escape(description, quote=True)}">' if description else ""
-    org = f'<span class="org">{_html.escape(SITE["org"])}</span>' if SITE["org"] else ""
     when = f" ({_html.escape(SITE['date'])})" if SITE["date"] else ""
     foot_org = f"{_html.escape(SITE['org'])}. " if SITE["org"] else ""
     return (f'<!DOCTYPE html>\n<html lang="en-CA">\n<head>\n<meta charset="utf-8">\n'
@@ -386,8 +385,7 @@ def _shell(doc_title, page_title, sidebar, main, pdf_name, description="", crumb
             f'<title>{_html.escape(page_title)} - {_html.escape(doc_title)}</title>\n'
             f'<link rel="stylesheet" href="style.css">\n</head>\n<body>\n'
             f'<a class="skip" href="#main">Skip to main content</a>\n'
-            f'<header class="bc"><div class="in"><a href="index.html">{_html.escape(doc_title)}</a>{org}</div></header>\n'
-            f'<div class="subheader"><div class="in"><a href="index.html">Home</a>'
+            f'<div class="subheader"><div class="in"><a href="index.html">Guide Home</a>'
             f'<a href="{quote(pdf_name)}">Original PDF</a></div></div>\n'
             f'<div class="layout">\n{sidebar}\n<main id="main">\n{crumbs}\n{main}\n</main>\n</div>\n'
             f'<footer class="bc"><div class="in">{foot_org}{_html.escape(doc_title)}{when}. '
@@ -396,7 +394,7 @@ def _shell(doc_title, page_title, sidebar, main, pdf_name, description="", crumb
 
 
 def _crumbs(title, trail, last):
-    items = [f'<li><a href="index.html">Home</a></li>'] + [f"<li>{t}</li>" for t in trail]
+    items = [f'<li><a href="index.html">Guide Home</a></li>'] + [f"<li>{t}</li>" for t in trail]
     items.append(f'<li aria-current="page">{_html.escape(last)}</li>')
     return f'<nav class="crumbs" aria-label="Breadcrumb"><ol>{"".join(items)}</ol></nav>'
 
