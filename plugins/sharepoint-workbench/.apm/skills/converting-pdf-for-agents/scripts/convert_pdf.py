@@ -291,13 +291,53 @@ def attach_images(lines, images):
     lines.sort(key=lambda l: l["page"])      # stable: keeps the vertical order inside each page
 
 
+def linked_words(words, annotations):
+    """Render word spans covered by a supported PDF link as Markdown links."""
+    chunks, current, label = [], None, []
+    def flush():
+        if label:
+            text = " ".join(label)
+            chunks.append(f"[{text}]({current})" if current else text)
+            label.clear()
+    for word in words:
+        x = (word["x0"] + word["x1"]) / 2
+        y = (word["top"] + word["bottom"]) / 2
+        match = next((a for a in annotations if a.get("uri") and
+                      a["x0"] <= x <= a["x1"] and a["top"] <= y <= a["bottom"]), None)
+        target = match["uri"] if match else None
+        if match:
+            match["matched"] = True
+        if target != current:
+            flush()
+            current = target
+        label.append(word["text"])
+    flush()
+    return " ".join(chunks)
+
+
 def extract_lines(pdf_path):
     """Return (lines, page_count, page_chars, page_images). Each line: page, text, size, bold, top, bottom, h."""
     pdfplumber = need_pdfplumber()
-    lines, page_chars, page_images = [], {}, {}
+    lines, page_chars, page_images, link_stats = [], {}, {}, Counter()
     with pdfplumber.open(pdf_path) as pdf:
         n = len(pdf.pages)
+        page_ids = {page.page_obj.pageid: i for i, page in enumerate(pdf.pages, 1)}
+        pdf_name = BAD_NAME_CHARS.sub("-", os.path.basename(pdf_path))
         for pno, page in enumerate(pdf.pages, 1):
+            annotations = []
+            for annot in page.annots:
+                target = annot.get("uri")
+                action = annot.get("data", {}).get("A", {})
+                if not target and isinstance(action, dict):
+                    dest = action.get("D") if "GoTo" in str(action.get("S", "")) else annot.get("data", {}).get("Dest")
+                    if isinstance(dest, list) and dest:
+                        target_page = page_ids.get(getattr(dest[0], "objid", None))
+                        if target_page:
+                            target = pdf_ref(pdf_name, target_page)
+                if target and (re.match(r"^(https?://|mailto:)", target, re.I) or target.startswith(quote(pdf_name))):
+                    annotations.append({**annot, "uri": quote(target, safe=":/#?&=%+@,;~-._")})
+                elif "Link" in str(annot.get("data", {}).get("Subtype", "")):
+                    link_stats["unsupported"] += 1
             words = page.extract_words(extra_attrs=["size", "fontname"], keep_blank_chars=False)
             tables = find_tables(page)
             if tables:
@@ -319,7 +359,7 @@ def extract_lines(pdf_path):
                 size = round(max(w["size"] for w in row) * 2) / 2
                 bold = sum(("bold" in w["fontname"].lower()) or ("black" in w["fontname"].lower())
                            for w in row) > len(row) / 2
-                lines.append({"page": pno, "text": text, "size": size, "bold": bold,
+                lines.append({"page": pno, "text": text, "linked_text": linked_words(row, annotations), "size": size, "bold": bold,
                               "top": min(w["top"] for w in row), "bottom": max(w["bottom"] for w in row),
                               "x0": min(w["x0"] for w in row), "h": float(page.height)})
                 count += len(text)
@@ -332,7 +372,9 @@ def extract_lines(pdf_path):
             lines[:] = [l for l in lines if l["page"] != pno] + page_lines
             page_chars[pno] = count
             page_images[pno] = len(page.images)
-    return lines, n, page_chars, page_images
+            link_stats["supported"] += len(annotations)
+            link_stats["unmatched"] += sum(not a.get("matched") for a in annotations)
+    return lines, n, page_chars, page_images, link_stats
 
 
 def strip_furniture(lines, page_count):
@@ -521,7 +563,7 @@ def cmd_check(_a):
 
 
 def cmd_plan(a):
-    lines, n, page_chars, page_images = extract_lines(a.pdf)
+    lines, n, page_chars, page_images, _link_stats = extract_lines(a.pdf)
     lines = strip_furniture(lines, n)
     body = mark_headings(lines)
     scanned = no_text_pages(lines, n)
@@ -660,7 +702,7 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
             flush()
             blank()
             last_h = min(6, max(2, 1 + l["level"] - topic_level), last_h + 1)   # never skip a level
-            out.extend(["#" * last_h + " " + t, ""])
+            out.extend(["#" * last_h + " " + l.get("linked_text", t), ""])
             stack = []
         elif BULLET.match(t):
             flush()
@@ -670,23 +712,24 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
             indent = len(stack)
             stack.append(x)
             m = re.match(r"^(\d{1,2}[.)]|[a-z][.)])\s+(.*)", t)
-            marker, text = (m.group(1), m.group(2)) if m else ("-", BULLET.sub("", t))
+            linked = l.get("linked_text", t)
+            marker, text = (m.group(1), re.sub(r"^\d{1,2}[.)]\s+|^[a-z][.)]\s+", "", linked)) if m else ("-", BULLET.sub("", linked))
             cur = {"kind": "item", "text": [text], "prefix": "   " * indent + marker + " "}
         else:
             gap = (l["top"] - prev["bottom"]) if prev and prev["page"] == l["page"] else 0
             if cur and gap <= l["size"] * 0.9:
-                add_text(cur["text"], t)          # wrapped line of the current paragraph or list item
+                add_text(cur["text"], l.get("linked_text", t))
             else:
                 flush()
                 stack = []
-                cur = {"kind": "para", "text": [t], "prefix": ""}
+                cur = {"kind": "para", "text": [l.get("linked_text", t)], "prefix": ""}
         prev = l
     flush()
     return "\n".join(out).strip() + "\n"
 
 
 def cmd_build(a):
-    lines, n, page_chars, page_images = extract_lines(a.pdf)
+    lines, n, page_chars, page_images, link_stats = extract_lines(a.pdf)
     lines = strip_furniture(lines, n)
     mark_headings(lines)
     img_only = image_only_pages(lines, page_images, n)
@@ -704,6 +747,9 @@ def cmd_build(a):
     if bad:
         sys.exit("ERROR: " + "; ".join(bad))
     warnings, starts = [], []
+    if link_stats["unsupported"] or link_stats["unmatched"]:
+        warnings.append(f"PDF links needing review: {link_stats['unsupported']} unsupported actions or destinations; "
+                        f"{link_stats['unmatched']} supported annotations did not match extracted text (for example, links in tables or images).")
     for t in topics:
         lo = starts[-1] + 1 if starts else 0
         idx = next((i for i, l in enumerate(lines) if i >= lo and l["page"] == t["start_page"] and (

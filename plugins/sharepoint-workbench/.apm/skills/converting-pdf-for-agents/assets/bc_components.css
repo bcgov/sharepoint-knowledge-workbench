@@ -55,7 +55,7 @@ th{background:var(--blue);color:var(--on-dark)}tbody tr:nth-child(even){backgrou
 .btn.sec{background:#fff;color:var(--blue)}.btn.sec:hover{background:var(--bg-hover);color:var(--blue)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(16rem,1fr));gap:1rem;list-style:none;margin:1rem 0;padding:0}
 .grid li{margin:0;max-width:none}
-.card{border:1px solid var(--border);border-top:4px solid var(--gold);border-radius:4px;padding:1rem;background:#fff;height:100%}
+.card{border:1px solid var(--border);border-top:4px solid var(--gold);border-radius:4px;padding:1rem;background:#fff;height:100%;overflow-wrap:anywhere}
 .card a{font-weight:700;font-size:var(--fs-large)}.card p{margin:.25rem 0 0}
 footer.bc{background:var(--blue);border-top:2px solid var(--gold);color:var(--on-dark);margin-top:3rem}
 footer.bc .in{max-width:80rem;margin:0 auto;padding:1rem;font-size:var(--fs-small);line-height:var(--lh-small)}
