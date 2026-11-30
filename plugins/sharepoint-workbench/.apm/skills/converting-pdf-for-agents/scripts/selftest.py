@@ -22,6 +22,7 @@ from html.parser import HTMLParser
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import check_links  # noqa: E402
+import convert_pdf  # noqa: E402
 CONVERT = os.path.join(HERE, "convert_pdf.py")
 VOID = {"meta", "link", "br", "hr", "img", "input"}
 results = []
@@ -145,6 +146,14 @@ def main():
     ap.add_argument("--work")
     ap.add_argument("--expect-images", type=int, help="expected number of image references per format (default: 3 for the bundled sample)")
     a = ap.parse_args()
+    words = [{"text": "Read", "x0": 0, "x1": 20, "top": 0, "bottom": 10},
+             {"text": "the", "x0": 22, "x1": 35, "top": 0, "bottom": 10},
+             {"text": "policy", "x0": 37, "x1": 70, "top": 0, "bottom": 10}]
+    annotations = [{"x0": 21, "x1": 71, "top": 0, "bottom": 10, "uri": "https://example.org/policy"}]
+    check("PDF annotated link preserves its label and target", convert_pdf.linked_words(words, annotations) ==
+          "Read [the policy](https://example.org/policy)")
+    css = open(os.path.join(HERE, "..", "assets", "bc_components.css"), encoding="utf-8").read()
+    check("HTML cards wrap long URLs", "overflow-wrap:anywhere" in css)
     bundled = a.pdf is None
     if bundled:
         a.pdf = os.path.join(HERE, "..", "examples", "sample-handbook.pdf")

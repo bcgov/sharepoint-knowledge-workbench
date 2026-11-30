@@ -93,6 +93,7 @@ Markdown: `![alt](images/name.png)` then, when a caption exists, `*caption*` on 
 
 ## Limits and troubleshooting
 
+- PDF URI annotations for HTTP(S) and email are preserved on matching extracted text. Resolvable internal page citations link to the original PDF at the destination page; unsupported actions and supported annotations without matching extracted text are counted in the validation warnings. Links inside extracted tables or images may require manual review; a passing generated-link check does not prove all source links were preserved.
 - Scanned pages (no text) are listed as warnings. Tesseract may exist for OCR, but OCR text has no font sizes, so heading detection will not work on it.
 - Two-column layouts may interleave columns. Report this if body text reads out of order.
 - Ruled tables (cell borders drawn in the PDF) are kept as tables; tables without ruling lines become plain lines of text.
