@@ -41,6 +41,8 @@ Use `pages-digest.md` (page numbers, detected headings, opening text of each pag
 2. Otherwise heading font sizes: the most common size is body text; lines at least 12 percent larger, or short bold lines, are headings; up to three sizes become levels 1 to 3. Sections (levels 1 and 2) become topics when that gives between 2 and 40 topics (change with `plan --max-topics N`); otherwise only level 1 headings do.
 3. Otherwise `weak`: the agent proposes topics.
 
+`plan` keeps extracted candidates even when it marks structure `weak`. It flags repeated or long titles, likely unfinished titles, large gaps, obvious mismatch with a detectable printed contents list, and apparent repeated-character extraction. These heuristics can have false positives and cannot establish that a table of contents is absent or correct. Use AI reasoning to review all candidate titles and page numbers against the source and digest, compare the printed contents where readable, explain questionable entries, and ask the user to confirm or revise the list before **every** build. State when the contents cannot be checked. Never silently correct duplicated text or manufacture headings; raise extraction defects for review.
+
 Running headers, footers and bare page numbers (top or bottom 8 percent of the page, repeated on many pages) are removed.
 
 ## Output layout
@@ -94,6 +96,7 @@ Markdown: `![alt](images/name.png)` then, when a caption exists, `*caption*` on 
 ## Limits and troubleshooting
 
 - PDF URI annotations for HTTP(S) and email are preserved on matching extracted text. Resolvable internal page citations link to the original PDF at the destination page; unsupported actions and supported annotations without matching extracted text are counted in the validation warnings. Links inside extracted tables or images may require manual review; a passing generated-link check does not prove all source links were preserved.
+- A cell split across a page is joined only when adjacent page-edge tables have matching column boundaries and a clear continuation in the final cell. Other page breaks and ambiguous tables remain separate for review. Consecutive same-indent lettered or numbered list items continue across a page break without putting the source citation inside the list. Verify tables, bullets and page references against the PDF; the converter does not reconstruct all list formatting inside table cells.
 - Scanned pages (no text) are listed as warnings. Tesseract may exist for OCR, but OCR text has no font sizes, so heading detection will not work on it.
 - Two-column layouts may interleave columns. Report this if body text reads out of order.
 - Ruled tables (cell borders drawn in the PDF) are kept as tables; tables without ruling lines become plain lines of text.

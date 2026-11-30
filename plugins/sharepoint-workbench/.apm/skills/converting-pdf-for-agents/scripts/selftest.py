@@ -23,6 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import check_links  # noqa: E402
 import convert_pdf  # noqa: E402
+import render_outputs  # noqa: E402
 CONVERT = os.path.join(HERE, "convert_pdf.py")
 VOID = {"meta", "link", "br", "hr", "img", "input"}
 results = []
@@ -154,6 +155,27 @@ def main():
           "Read [the policy](https://example.org/policy)")
     css = open(os.path.join(HERE, "..", "assets", "bc_components.css"), encoding="utf-8").read()
     check("HTML cards wrap long URLs", "overflow-wrap:anywhere" in css)
+    bad_topics = [{"title": "Policy Rationale", "start_page": 1}, {"title": "Policy Rationale", "start_page": 20},
+                  {"title": "X" * 81, "start_page": 34}]
+    flags = convert_pdf.topic_quality(bad_topics, [{"page": 1, "text": "CCOOUURRTT SSEERRVVIICCEESS"}], 36)
+    check("plan: suspicious bookmarks and doubled text need review", all(any(k in flag.lower() for flag in flags) for k in ("duplicate", "long", "gap", "duplicated characters")))
+    cols = [(0, 30), (30, 100), (100, 200)]
+    first = {"page": 34, "top": 300, "bottom": 710, "h": 792, "table": True, "synthetic": True,
+             "columns_first": cols, "columns_last": cols, "rows": [["No", "Name", "Comments"], ["", "Agency", "confirmation that"]]}
+    continued = {"page": 35, "top": 72, "bottom": 600, "h": 792, "table": True, "synthetic": True,
+                 "columns_first": cols, "columns_last": cols, "rows": [["", "", "the access is approved."], ["", "Next", "Other"]]}
+    joined = convert_pdf.merge_table_continuations([first, continued])
+    check("tables: split cell joins across pages without creating a new header", len(joined) == 1 and
+          joined[0]['rows'][1][2] == 'confirmation that the access is approved.' and joined[0]['source_pages'] == [35])
+    separate = dict(continued, rows=[["No", "Name", "Comments"], ["", "Next", "Other"]])
+    table_warnings = []
+    check("tables: ambiguous repeated headers stay separate and are flagged", len(convert_pdf.merge_table_continuations([first, separate], table_warnings)) == 2 and bool(table_warnings))
+    list_lines = [dict(page=p, text=t, level=0, top=y, bottom=y+10, x0=30, size=10) for p, y, t in
+                  [(32, 680, 'a) Last name'), (32, 700, 'b) First name'), (33, 80, 'c) Middle name'), (33, 100, 'd) Date of birth')]]
+    list_md = convert_pdf.body_to_md(list_lines, 'Example', 1, 'example.pdf')
+    list_html, _ = render_outputs.md_to_html(list_md)
+    check("lists: alphabetical sequence crosses pages as one list", list_html.count('<ol type="a">') == 1 and
+          list_html.count('<li>') == 4 and list_html.index('PDF page 33') > list_html.index('</ol>'))
     bundled = a.pdf is None
     if bundled:
         a.pdf = os.path.join(HERE, "..", "examples", "sample-handbook.pdf")
@@ -230,6 +252,34 @@ def main():
                     page = open(os.path.join(pages, hf), encoding="utf-8").read()
                     nav = re.search(r'<nav class="toc"[^>]*>(.*?)</nav>', page, re.S)
                     check(f"publish: {hf} navigation works without scripts", bool(nav and '<a href=' in nav.group(1) and 'aria-current="page"' in nav.group(1)))
+            logo_site = os.path.join(work, "publish-logo")
+            rc, so, se = run("publish", d, "--site-root", logo_site, "--folder", "Manuals/Test",
+                             "--no-site-pdf", "--no-design-system", "--logo-path", "SiteAssets/Branding/sheriff.png",
+                             "--logo-alt", "BC Sheriff Service", "--logo-width", "180")
+            check("publish: custom logo package passes", rc == 0, se or so)
+            if rc == 0:
+                plan = json.loads(so)
+                page = open(os.path.join(logo_site, "SitePages", "Manuals", "Test", "index.html"), encoding="utf-8").read()
+                check("publish: custom logo has correct path and accessible name", 'SiteAssets/Branding/sheriff.png' in page and 'alt="BC Sheriff Service"' in page and 'width:180px;max-width:100%;height:auto' in page)
+                check("publish: custom logo is a reference, not an upload", plan.get("logo_reference") == "SiteAssets/Branding/sheriff.png" and not os.path.isfile(os.path.join(logo_site, "SiteAssets", "Manuals", "Test", "bc-logo.png")))
+                full_plan = json.load(open(os.path.join(logo_site, "publish-plan.json"), encoding="utf-8"))
+                online = {}
+                for e in full_plan['upload']:
+                    key = '/'.join(x for x in (e['library'], e['folder']) if x)
+                    online.setdefault(key, []).append({'name': e['file'], 'size': os.path.getsize(os.path.join(logo_site, e['local'])), 'level': 'published'})
+                listing = os.path.join(work, "online-logo.json")
+                with open(listing, 'w', encoding='utf-8') as f:
+                    json.dump(online, f)
+                rc, so, _ = run('verify', logo_site, '--online', listing)
+                check('verify: missing referenced logo fails', rc != 0 and 'referenced logo not found' in so)
+                online['SiteAssets/Branding'] = [{'name': 'sheriff.png', 'size': 42, 'level': 'published'}]
+                with open(listing, 'w', encoding='utf-8') as f:
+                    json.dump(online, f)
+                rc, _, se = run('verify', logo_site, '--online', listing)
+                check('verify: existing referenced logo passes', rc == 0, se)
+            rc, _, _ = run("publish", d, "--site-root", os.path.join(work, "bad-logo"), "--folder", "Manuals/Test",
+                            "--no-site-pdf", "--no-design-system", "--logo-path", "../outside.png", "--logo-alt", "Logo")
+            check("publish: rejects unsafe custom logo paths", rc != 0)
         lc = check_links.check_output(d)
         check(f"{fmt}: check_links.py passes (files, anchors, PDF pages, one h1, no skipped levels)", lc["ok"], str(lc["broken"][:2] + lc["heading_problems"][:2]))
         check(f"{fmt}: validation.json records the link check", json.load(open(os.path.join(d, "validation.json")))["link_check"]["status"] == "PASS")

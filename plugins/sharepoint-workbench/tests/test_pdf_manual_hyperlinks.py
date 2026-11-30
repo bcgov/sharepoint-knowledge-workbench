@@ -4,6 +4,8 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import json
+import subprocess
 
 SCRIPTS = Path(__file__).resolve().parents[1] / ".apm/skills/converting-pdf-for-agents/scripts"
 
@@ -52,6 +54,34 @@ class TestPdfLinks(unittest.TestCase):
             self.skipTest("reportlab and pdfplumber are required")
         with tempfile.TemporaryDirectory() as tmp:
             test_pdf_uri_and_internal_citation_preserve_targets(Path(tmp))
+
+    def test_duplicate_bookmarks_are_kept_but_marked_weak(self):
+        try:
+            from reportlab.pdfgen import canvas
+            from pypdf import PdfReader, PdfWriter
+            import pdfplumber  # noqa: F401
+        except ImportError:
+            self.skipTest("reportlab, pypdf and pdfplumber are required")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            doc = canvas.Canvas(str(path / 'plain.pdf'))
+            for number in range(2):
+                doc.drawString(72, 700, f'Policy Rationale page {number + 1}')
+                doc.showPage()
+            doc.save()
+            writer = PdfWriter()
+            writer.append(PdfReader(path / 'plain.pdf'))
+            writer.add_outline_item('Policy Rationale', 0)
+            writer.add_outline_item('Policy Rationale', 1)
+            writer.write(path / 'bookmarks.pdf')
+            result = subprocess.run([sys.executable, str(SCRIPTS / 'convert_pdf.py'), 'plan',
+                                     str(path / 'bookmarks.pdf'), '--work', str(path / 'work')],
+                                    capture_output=True, text=True, check=True)
+            plan = json.loads(result.stdout)
+            self.assertEqual(plan['structure'], 'weak')
+            self.assertEqual(plan['topics_found'], 2)
+            self.assertTrue(any('Duplicate' in flag for flag in plan['quality_flags']))
+            self.assertTrue(Path(plan['topics_file']).exists())
 
 
 if __name__ == "__main__":
