@@ -210,6 +210,17 @@ def main():
             allhtml = "".join(open(os.path.join(d, hf), encoding="utf-8").read() for hf in topic_files + ["index.html"])
             check("html: manual navigation, footer, skip link and breadcrumb present",
                   all(x in allhtml for x in ('<a href="index.html">Manual Home</a>', 'class="subheader"', '<footer class="bc">', 'class="skip"', 'aria-label="Breadcrumb"', 'aria-current="page"')) and '<header class="bc">' in allhtml and 'src="bc-logo.png"' in allhtml)
+            site = os.path.join(work, "publish")
+            rc, so, se = run("publish", d, "--site-root", site, "--folder", "Manuals/Test", "--no-site-pdf", "--no-design-system")
+            check("publish: local package passes", rc == 0, se or so)
+            if rc == 0:
+                pages = os.path.join(site, "SitePages", "Manuals", "Test")
+                assets = os.path.join(site, "SiteAssets", "Manuals", "Test")
+                check("publish: shared sidebar script exists", os.path.isfile(os.path.join(assets, "toc.js")))
+                for hf in ["index.html", topic_files[0]]:
+                    page = open(os.path.join(pages, hf), encoding="utf-8").read()
+                    nav = re.search(r'<nav class="toc"[^>]*>(.*?)</nav>', page, re.S)
+                    check(f"publish: {hf} navigation works without scripts", bool(nav and '<a href=' in nav.group(1) and 'aria-current="page"' in nav.group(1)))
         lc = check_links.check_output(d)
         check(f"{fmt}: check_links.py passes (files, anchors, PDF pages, one h1, no skipped levels)", lc["ok"], str(lc["broken"][:2] + lc["heading_problems"][:2]))
         check(f"{fmt}: validation.json records the link check", json.load(open(os.path.join(d, "validation.json")))["link_check"]["status"] == "PASS")
