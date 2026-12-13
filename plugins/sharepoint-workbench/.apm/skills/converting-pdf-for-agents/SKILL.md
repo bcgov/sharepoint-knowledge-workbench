@@ -17,6 +17,7 @@ Turns a text-layer PDF into topic pages plus an index, in **agent-optimized Mark
 - Text-layer PDFs only; pages without text are reported, never guessed (no default OCR).
 - Know the output format first: ask `(a) agent-md` vs `(b) html` unless already specified.
 - Page text is copied unchanged; review the proposed topic titles and page numbers with the user before every build, including strong-structure requests. Inspect the printed contents when present and report suspicious or duplicated extracted text rather than silently correcting it.
+- `check_links.py` passing (`PASS`) verifies links and headings, not table/callout geometry or reading order—always run the hybrid review and local browser spot-check before publishing.
 - Write job artifacts only under the caller's working folder (`temp/<job>/` or `working/<job>/`), never inside the skill folder.
 - Tenant writes are dry-run by default: `scripts/Publish-PdfHtmlSite.ps1` performs zero tenant I/O without `-Execute -ConfirmToken PUBLISH-PDF-HTML-SITE`.
 
@@ -38,12 +39,14 @@ pwsh -File scripts/Publish-PdfHtmlSite.ps1 -SiteRoot <job>/sp -ConfigPath <path-
 python scripts/convert_pdf.py verify <job>/sp --online <job>/sp/online.json
 ```
 
-## Workflow
+## Workflow (Hybrid: Deterministic + Agent Review + Browser Check)
 
 1. **Choose format & inputs**: confirm `agent-md` or `html`, source PDF(s), and destination. For SharePoint, confirm the resolved target site URL, existing PDF path, destination folder and branding as a single focused interview; see [sharepoint-publishing.md](references/sharepoint-publishing.md). Reuse supplied answers and consult any caller-provided destination map.
 2. **Check & Plan**: run `convert_pdf.py check`, then `plan`. Inspect `quality_flags`, topics and `pages-digest.md`; compare with the printed contents when present. Flags are review signals, not proof a bookmark is wrong. For weak structure, revise or propose topics per [conversion-rules.md](references/conversion-rules.md).
-3. **Confirm & Build**: show topic titles and PDF page numbers, explain concerns and get confirmation of `topics.xlsx` or `topics.csv`, then run `build --format <chosen>`. Every build runs `scripts/check_links.py` and writes `validation.json`.
-4. **Publish HTML to SharePoint (optional)**: run `convert_pdf.py publish` to split `SitePages/<folder>/*.html` and `SiteAssets/<folder>/*` into a local mirror + `publish-plan.json`, run `Publish-PdfHtmlSite.ps1` dry-run first, execute with `-Execute -ConfirmToken PUBLISH-PDF-HTML-SITE`, and verify with `convert_pdf.py verify <sp> --online <sp>/online.json`.
+3. **Confirm & Deterministic Build**: show topic titles and PDF page numbers, explain concerns and get confirmation of `topics.xlsx` or `topics.csv`, then run `build --format <chosen>`. Every build runs `scripts/check_links.py` and writes `validation.json`.
+4. **Agent Source-vs-Output Review (Hybrid Pass 2)**: do not stop at `check_links.py: PASS`. Inspect `validation.html` and scan the built HTML/MD files (since `validation.json` only stores aggregate counts) to list all pages with `<table>`, `<figure>`, `image_only_pages`, warnings, raw Markdown (`](`, `` ` ``), Private Use Area glyphs (`U+F000–U+F0FF`), or inline `o` sub-bullets (fan out read-only subagents in parallel for large manuals). Compare flagged pages against the source PDF, edit the built HTML/MD files directly (keeping prose unchanged) to fix remaining layout/table/callout/glyph/list issues, and re-run `scripts/check_links.py`. See [output-formats-and-design.md](references/output-formats-and-design.md).
+5. **Local Browser Visual Spot-Check (`--format html`, before publishing)**: serve `<job>/out/<doc>` over a local HTTP server (e.g. `python3 -m http.server`) and inspect key pages (`index.html`, dense/multi-page table pages, single-image/figure pages, callout pages) using your available browser tool/subagent (`/browser`, Chrome DevTools, or Playwright) to verify sticky sidebar, table headers, callouts, images, and links locally before uploading.
+6. **Publish HTML to SharePoint (optional)**: run `convert_pdf.py publish` to split `SitePages/<folder>/*.html` and `SiteAssets/<folder>/*` into a local mirror + `publish-plan.json`, run `Publish-PdfHtmlSite.ps1` dry-run first, execute with `-Execute -ConfirmToken PUBLISH-PDF-HTML-SITE`, and verify with `convert_pdf.py verify <sp> --online <sp>/online.json`.
 
 ## Scripts
 

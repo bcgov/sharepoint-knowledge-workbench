@@ -90,7 +90,7 @@ def check_output(folder, pdf_copied=True, pdf_pages=None):
                     fm, body = _strip_md(f.read())
                 heads = [len(m.group(1)) for m in re.finditer(r"^(#{1,6})\s+\S", body, re.M)]
                 ids = {md_slug(m.group(2)) for m in re.finditer(r"^(#{1,6})\s+(.*)$", body, re.M)}
-                links = [m.group(1) for m in re.finditer(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)", body)]
+                links = [m.group(1) for m in re.finditer(r"!?\[(?:\\.|[^\]\\])*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)", body)]
                 pages[rel] = {"ids": ids, "links": links + _fm_links(fm), "heads": heads}
     nlinks = 0
     for rel, pg in sorted(pages.items()):
