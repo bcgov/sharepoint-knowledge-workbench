@@ -50,7 +50,7 @@ LISTISH = re.compile(r"^([•▪●◦·\-–*]|\d{1,2}[.)]|[a-z][.)])\s+")
 def plain_text(seg):
     """Prose of a topic (no headings, list items, tables, markers), used for summary and keywords."""
     return " ".join(l["text"] for l in seg if not l.get("synthetic") and not l.get("level") and not l.get("toc_title")
-                    and not LISTISH.match(l["text"]))
+                    and not LISTISH.match(l["text"]) and not l.get("hollow_bullet"))
 
 
 def summarize(e, limit=280):

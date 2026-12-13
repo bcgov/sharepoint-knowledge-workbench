@@ -430,14 +430,38 @@ def main():
                                rows=[["Default Hearing", "", ""], ["Doc", "Yes", "No"]])
             check("tables: sparse continuation row merges without becoming header",
                   len(convert_pdf.merge_table_continuations([first, sparse_cont])) == 1)
-            # o sub-bullets + callout warning + inline code backticks
+            # o sub-bullets + false-positive wrapped "Rule 9-4" guard + same-manual GoTo link resolution
             o_md = convert_pdf.body_to_md(
-                [dict(page=1, text="Present for signature.", level=0, top=100, bottom=112, x0=50, size=10),
+                [dict(page=1, text="- Present for signature.", level=0, top=100, bottom=112, x0=50, size=10),
                  dict(page=1, text="o Summons to Hearing", level=0, top=115, bottom=127, x0=65, size=10)],
                 "Topic", 1, "doc.pdf"
             )
             check("lists: hollow o sub-bullet renders as list item, not trailing o",
-                  "- Summons to Hearing" in o_md and "signature. o" not in o_md)
+                  "   - Summons to Hearing" in o_md and "signature. o" not in o_md)
+            rule_seg = [
+                dict(page=1, text="See amendment under Rule", level=0, top=100, bottom=112, x0=50, size=10, hollow_bullet=False),
+                dict(page=1, text="o 9-4 for filing steps.", level=0, top=115, bottom=127, x0=50, size=10, hollow_bullet=False),
+            ]
+            rule_md = convert_pdf.body_to_md(rule_seg, "Amendment 37", 1, "doc.pdf")
+            rule_sum = render_outputs.summarize({"title": "Amendment 37", "seg": rule_seg})
+            check("lists: wrapped prose starting with 'o ' does not split into sub-bullet",
+                  "- 9-4" not in rule_md and "See amendment under Rule o 9-4 for filing steps." in rule_md
+                  and "Rule o 9-4" in rule_sum)
+            goto_entries = [
+                {"title": "Intro", "file": "01-intro.html", "start_page": 1, "end_page": 2, "seg": [
+                    {"page": 1, "text": "See Leave Policy.", "linked_text": "See [Leave Policy](doc.pdf#page=4).", "level": 0},
+                    {"page": 1, "table": True, "rows": [["Topic", "Ref"], ["Rules", "[Remote](doc.pdf#page=5) and [Ext](other.pdf#page=2)"]], "header_rows": 1, "spans": []},
+                    {"page": 1, "callout": "warn", "text": "> [!WARNING] Check [Leave](doc.pdf#page=4).", "raw_text": "Check [Leave](doc.pdf#page=4)."},
+                ]},
+                {"title": "Leave", "file": "02-leave.html", "start_page": 3, "end_page": 4, "seg": []},
+                {"title": "Remote", "file": "03-remote.html", "start_page": 5, "end_page": 6, "seg": []},
+            ]
+            convert_pdf.resolve_internal_links(goto_entries, goto_entries, "doc.pdf")
+            check("links: same-manual GoTo #page=N links resolve to NN-topic.html while external links stay unchanged",
+                  goto_entries[0]["seg"][0]["linked_text"] == "See [Leave Policy](02-leave.html)."
+                  and "[Remote](03-remote.html)" in goto_entries[0]["seg"][1]["rows"][1][1]
+                  and "[Ext](other.pdf#page=2)" in goto_entries[0]["seg"][1]["rows"][1][1]
+                  and "02-leave.html" in goto_entries[0]["seg"][2]["text"])
             callout_html, _ = render_outputs.md_to_html("> [!WARNING] In an early resolution registry.\n")
             check("callouts: warning blockquote renders as .callout.warn",
                   '<div class="callout warn"><p>In an early resolution registry.</p></div>' in callout_html)

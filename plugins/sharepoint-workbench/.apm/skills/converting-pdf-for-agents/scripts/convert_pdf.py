@@ -31,7 +31,7 @@ import render_outputs  # noqa: E402  (sibling module: agent-md and html writers)
 
 TOPIC_COLS = ["topic_no", "title", "level", "start_page", "start_heading", "source", "notes"]
 BAD_NAME_CHARS = re.compile(r'[#%*:<>?/\\|"~&{}]')
-BULLET = re.compile("^([•▪●◦·\\-–*o]|\\d{1,2}[.)]|[a-z][.)])\\s+")
+BULLET = re.compile("^([•▪●◦·\\-–*]|\\d{1,2}[.)]|[a-z][.)])\\s+")
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -796,10 +796,16 @@ def extract_lines(pdf_path):
                     continue
                 for w in row:
                     w["text"] = _normalize_pua(w["text"])
+                is_hollow = False
+                if row[0]["text"] == "o" and len(row) >= 2:
+                    fn = row[0].get("fontname", "").lower()
+                    gap_x = row[1]["x0"] - row[0]["x1"]
+                    is_hollow = any(k in fn for k in ("courier", "symbol", "wingding", "webding")) or gap_x >= max(6.0, row[0]["size"] * 0.55)
                 size = round(max(w["size"] for w in row) * 2) / 2
                 bold = sum(("bold" in w["fontname"].lower()) or ("black" in w["fontname"].lower())
                            for w in row) > len(row) / 2
                 lines.append({"page": pno, "text": text, "linked_text": linked_words(row, annotations), "size": size, "bold": bold,
+                              "hollow_bullet": is_hollow,
                               "top": min(w["top"] for w in row), "bottom": max(w["bottom"] for w in row),
                               "x0": min(w["x0"] for w in row), "h": float(page.height)})
                 count += len(text)
@@ -1236,6 +1242,26 @@ def merge_table_continuations(lines, warnings=None):
     return merged
 
 
+def _is_bullet_line(line, cur=None, stack=None, prev=None):
+    """True when line starts a list item; treats leading 'o ' as a bullet only when genuinely a hollow bullet."""
+    t = line["text"]
+    if BULLET.match(t):
+        return True
+    if not re.match(r"^o\s+\S", t):
+        return False
+    if line.get("hollow_bullet") is True:
+        return True
+    if line.get("hollow_bullet") is False:
+        return False
+    # Fallback for synthetic lines without font/gap metadata: require indented sub-bullet inside an active list
+    # after a completed item/sentence, never an unindented or mid-phrase continuation like "Rule" -> "o 9-4".
+    if stack and line.get("x0", 0) > stack[0] + 4:
+        prev_txt = " ".join(cur["text"]) if cur else (prev["text"] if prev else "")
+        if not prev_txt or re.search(r"[.!?:;]\s*$", prev_txt):
+            return True
+    return False
+
+
 def body_to_md(lines, own_title, topic_level, pdf_name):
     """Convert the lines of one topic to Markdown: paragraphs, nested lists, sub-headings, page links."""
     if is_toc_title(own_title):
@@ -1281,9 +1307,10 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
             consecutive_num = (old and new and abs(l.get('x0', 0) - ref_x) <= 3 and
                                ((old[1].isdigit() and new[1].isdigit() and int(new[1]) == int(old[1])+1) or
                                 (old[1].isalpha() and new[1].isalpha() and ord(new[1].lower()) == ord(old[1].lower())+1)))
-            is_bullet_cont = (in_item and cur['prefix'].lstrip().startswith('- ') and BULLET.match(t) and not new)
-            is_nested_cont = (in_item and BULLET.match(t) and stack and l.get('x0', 0) > stack[-1] + 2)
-            is_wrapped_cont = (in_item and not BULLET.match(t) and not IMAGE_LABEL.match(t) and
+            is_bullet_line = _is_bullet_line(l, cur, stack, prev)
+            is_bullet_cont = (in_item and cur['prefix'].lstrip().startswith('- ') and is_bullet_line and not new)
+            is_nested_cont = (in_item and is_bullet_line and stack and l.get('x0', 0) > stack[-1] + 2)
+            is_wrapped_cont = (in_item and not is_bullet_line and not IMAGE_LABEL.match(t) and
                                (not re.search(r'[.!?]\s*$', ' '.join(cur['text'])) or
                                 (stack and l.get('x0', 0) > stack[-1] + 4)))
             cur_page = l["page"]
@@ -1298,7 +1325,7 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
                 blank()
                 out.extend([f"*Source: [PDF page {cur_page}]({pdf_ref(pdf_name, cur_page)})*", ""])
                 prev, stack = None, []
-        elif pending_pages and not BULLET.match(t):
+        elif pending_pages and not _is_bullet_line(l, cur, stack, prev):
             gap = l['top'] - prev['bottom'] if prev and prev['page'] == l['page'] else 0
             if l.get('synthetic') or l.get('level') or not (cur and cur['kind'] == 'item' and gap <= l['size'] * .9):
                 flush()
@@ -1329,7 +1356,7 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
             last_h = min(6, max(2, 1 + l["level"] - topic_level), last_h + 1)   # never skip a level
             out.extend(["#" * last_h + " " + l.get("linked_text", t), ""])
             stack = []
-        elif BULLET.match(t):
+        elif _is_bullet_line(l, cur, stack, prev):
             flush()
             x = l.get("x0", 0)
             while stack and stack[-1] >= x - 2:
@@ -1338,8 +1365,10 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
             stack.append(x)
             m = re.match(r"^(\d{1,2}[.)]|[a-z][.)])\s+(.*)", t)
             linked = l.get("linked_text", t)
-            if m and not re.match(r"^o\s+", t):
+            if m:
                 marker, text = m.group(1), re.sub(r"^\d{1,2}[.)]\s+|^[a-z][.)]\s+", "", linked)
+            elif re.match(r"^o\s+", t):
+                marker, text = "-", re.sub(r"^o\s+", "", linked)
             else:
                 marker, text = "-", BULLET.sub("", linked)
             cur = {"kind": "item", "text": [text], "prefix": "   " * indent + marker + " "}
@@ -1355,6 +1384,36 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
     flush()
     emit_pending()
     return "\n".join(out).strip() + "\n"
+
+
+def resolve_internal_links(entries, pages_list, pdf_name):
+    """Rewrite same-manual PDF GoTo links (<pdf>#page=N) to the matching built topic file (NN-topic.html/.md)."""
+    page_to_file = {}
+    for e in pages_list:
+        for p in range(e["start_page"], e["end_page"] + 1):
+            page_to_file.setdefault(p, e["file"])
+    if not page_to_file:
+        return
+    pat = re.compile(rf"(\[(?:\\.|[^\]\\])+\]\(){re.escape(quote(pdf_name))}#page=(\d+)(\))")
+
+    def _sub(s):
+        return pat.sub(
+            lambda m: f"{m.group(1)}{page_to_file[int(m.group(2))]}{m.group(3)}"
+            if int(m.group(2)) in page_to_file else m.group(0),
+            s,
+        )
+
+    for e in entries:
+        for l in e["seg"]:
+            if "linked_text" in l:
+                l["linked_text"] = _sub(l["linked_text"])
+            if l.get("table"):
+                l["rows"] = [[_sub(c) for c in row] for row in l["rows"]]
+                l["text"] = table_to_md(l["rows"], l.get("header_rows", 1), l.get("spans"))
+            elif l.get("callout"):
+                l["text"] = _sub(l["text"])
+                if "raw_text" in l:
+                    l["raw_text"] = _sub(l["raw_text"])
 
 
 def cmd_build(a):
@@ -1431,6 +1490,8 @@ def cmd_build(a):
     ext = ".html" if fmt == "html" else ".md"
     for k, e in enumerate(pages_list, 1):
         e["file"] = f"{k:02d}-{slugify(e['title'])}{ext}"
+    if fmt in ("html", "agent-md"):
+        resolve_internal_links(entries, pages_list, pdf_name)
     # contents lines in the front matter become links to the topic pages (no leader lines or printed page numbers)
     target, nxt = {}, None
     for e in reversed(entries):
