@@ -7,6 +7,7 @@
 - [Output formats](#output-formats)
 - [B.C. Design System reference](#bc-design-system-reference)
 - [Verification & link check](#verification--link-check)
+- [Hybrid review & local browser check](#hybrid-review--local-browser-check)
 
 ## Interactive format choice
 
@@ -45,3 +46,23 @@ Every `build` and `publish` runs `scripts/check_links.py`:
 - `chunks.jsonl`, `manifest.json`, and front matter `previous`/`next`/`images` resolve.
 
 Broken links or heading problems set `status` to `FAIL` (exit code 2, staging folder kept).
+
+## Hybrid review & local browser check
+
+Deterministic conversion (`convert_pdf.py build`) preserves prose unchanged, but PDF layout geometry varies across documents. Treat `check_links.py: PASS` as a baseline gate, then complete both review steps before publishing:
+
+1. **Agent source-vs-output review:**
+   - Scan output files directly (do not rely only on `validation.json` summary counts) and inspect `validation.html` / `manifest.json`, delegating read-only subagents in parallel across batches for large manuals (e.g., 15+ flagged pages). Check for:
+     - **`raw_md_link`:** `[text](url)` inside `<h2>`/`<h3>` (convert to `<a>`), `<nav class="onpage">` TOC links, or `<meta>` (strip to label text).
+     - **PUA / Wingdings glyphs (`\uf0a7`, `\uf0d8`, `\uf0fc`):** replace with Unicode (`•`, `▸`, `✓`).
+     - **Inline `o` sub-bullets inside `<li>`:** split into nested `<ul><li>...</li></ul>` (check for false positives like `section o`).
+     - **Sparse table rows & `colspan` headers:** distinguish tall-column matrices (keep) from split continuation rows across page breaks (merge into previous row) and multi-row `colspan` headers inside `<thead>`.
+     - **Bordered/shaded callout boxes missed by PDF extraction:** wrap in `<div class="callout warn">` (or `.callout`).
+   - **In-place Pass 2 fixes:** edit the built HTML/MD files directly in place (keeping document prose unchanged) when deterministic extraction misses any of the above, then re-run `python scripts/check_links.py <output_folder>`.
+
+2. **Local browser spot-check (`--format html`, before SharePoint upload):**
+   - Serve `<job>/out/<doc>` locally (for example `python3 -m http.server 0 --directory <job>/out/<doc>` or a short-lived port) and use whatever browser capability the host provides (`/browser`, Chrome DevTools / browser subagent, or Playwright) to visually inspect:
+     - `index.html` (cover, tags, topic cards, no redundant PDF links),
+     - 1–2 dense or multi-page table pages (sticky left `nav.toc`, header alignment, borders, cell links),
+     - a callout/warning page and an image/single-image page.
+   - Fix any visual or structural issues locally and stop the temporary HTTP server before running `publish` and `Publish-PdfHtmlSite.ps1 -Execute`.

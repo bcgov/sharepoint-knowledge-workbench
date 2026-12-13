@@ -31,7 +31,7 @@ import render_outputs  # noqa: E402  (sibling module: agent-md and html writers)
 
 TOPIC_COLS = ["topic_no", "title", "level", "start_page", "start_heading", "source", "notes"]
 BAD_NAME_CHARS = re.compile(r'[#%*:<>?/\\|"~&{}]')
-BULLET = re.compile("^([•▪●◦·\\-–*]|\\d{1,2}[.)]|[a-z][.)])\\s+")
+BULLET = re.compile("^([•▪●◦·\\-–*o]|\\d{1,2}[.)]|[a-z][.)])\\s+")
 
 
 # ----------------------------------------------------------------------------- helpers
@@ -75,41 +75,461 @@ def need_pdfplumber():
 
 
 # ----------------------------------------------------------------------------- extraction
+CELL_BULLET = re.compile(r"^(?:[•▪●◦·\-–*o]|\d{1,2}[.)]|[a-z][.)])\s+")
+
+
+PUA_MAP = {
+    "\uf0b7": "•", "\uf0a7": "▪", "\uf0a8": "□", "\uf071": "!",
+    "\uf0fc": "✓", "\uf0fe": "✓", "\uf0d8": "→", "\uf0e8": "→", "\uf0e0": "✉",
+}
+
+
+def _normalize_pua(text):
+    """Replace common Wingdings/Symbol Private Use Area glyphs with readable Unicode equivalents."""
+    if not any("\uf000" <= ch <= "\uf0ff" for ch in text):
+        return text
+    out = "".join(PUA_MAP.get(ch, "" if "\uf000" <= ch <= "\uf0ff" else ch) for ch in text)
+    return re.sub(r"  +", " ", out).strip()
+
+
 def clean_cell(c):
-    return re.sub(r"\s+", " ", str(c or "")).strip()
+    """Normalize whitespace in a table cell while keeping <br> before secondary bullet items."""
+    lines = [re.sub(r"\s+", " ", _normalize_pua(ln)).strip() for ln in str(c or "").splitlines()]
+    lines = [ln for ln in lines if ln]
+    if not lines:
+        return ""
+    out = [lines[0]]
+    for ln in lines[1:]:
+        if CELL_BULLET.match(ln):
+            out.append("<br>" + ln)
+        else:
+            out[-1] = out[-1] + " " + ln
+    return "".join(out)
 
 
-def find_tables(page, include_columns=False):
-    """Ruled tables on a page as [(bbox, rows)]; tables with fewer than 2 rows or 2 columns are ignored."""
-    out = []
+def _is_dark_color(color):
+    """Return True when a PDF stroke/fill color is black or dark/medium grey (typical table border)."""
+    if color is None:
+        return False
+    if isinstance(color, (int, float)):
+        return float(color) <= 0.65
+    if isinstance(color, (list, tuple)):
+        if len(color) == 1:
+            return float(color[0]) <= 0.65
+        if len(color) == 3:
+            r, g, b = (float(x) for x in color)
+            return max(r, g, b) <= 0.65 and max(abs(r - g), abs(g - b), abs(r - b)) <= 0.2
+        if len(color) == 4:
+            c, m, y, k = (float(x) for x in color)
+            return k >= 0.35 or (c >= 0.45 and m >= 0.45 and y >= 0.45)
+    return False
+
+
+def _v_edge(x, top, bottom):
+    return {
+        "x0": x, "x1": x, "width": 0,
+        "top": top, "bottom": bottom, "height": bottom - top,
+        "orientation": "v", "object_type": "rect_edge",
+    }
+
+
+def _h_edge(x0, x1, y):
+    return {
+        "x0": x0, "x1": x1, "width": x1 - x0,
+        "top": y, "bottom": y, "height": 0,
+        "orientation": "h", "object_type": "rect_edge",
+    }
+
+
+def _grid_table_settings(page):
+    """Build explicit table_settings keeping thin dark border rects/lines and stroked frames while ignoring shading fills and colored underlines."""
+    v_edges, h_cands = [], []
+    for ln in getattr(page, "lines", []) or []:
+        color = ln.get("stroking_color")
+        if color is not None and not _is_dark_color(color):
+            continue
+        if ln["bottom"] - ln["top"] >= 10 and ln["x1"] - ln["x0"] <= 3:
+            v_edges.append(_v_edge((ln["x0"] + ln["x1"]) / 2, ln["top"], ln["bottom"]))
+        elif ln["x1"] - ln["x0"] >= 12 and ln["bottom"] - ln["top"] <= 3:
+            h_cands.append(_h_edge(ln["x0"], ln["x1"], (ln["top"] + ln["bottom"]) / 2))
+    for rc in getattr(page, "rects", []) or []:
+        w, h = rc["x1"] - rc["x0"], rc["bottom"] - rc["top"]
+        if w > 3 and h > 3:
+            if rc.get("stroke") and _is_dark_color(rc.get("stroking_color")):
+                if h >= 10:
+                    v_edges.append(_v_edge(rc["x0"], rc["top"], rc["bottom"]))
+                    v_edges.append(_v_edge(rc["x1"], rc["top"], rc["bottom"]))
+                if w >= 12:
+                    h_cands.append(_h_edge(rc["x0"], rc["x1"], rc["top"]))
+                    h_cands.append(_h_edge(rc["x0"], rc["x1"], rc["bottom"]))
+            continue  # unstroked w>3 & h>3 is a shading/background fill
+        color = rc.get("non_stroking_color") if rc.get("fill", True) else rc.get("stroking_color")
+        if color is None:
+            color = rc.get("stroking_color")
+        if color is not None and not _is_dark_color(color):
+            continue  # colored link underline or accent rule
+        if w <= 3 and h >= 10:
+            v_edges.append(_v_edge((rc["x0"] + rc["x1"]) / 2, rc["top"], rc["bottom"]))
+        elif h <= 3 and w >= 12:
+            h_cands.append(_h_edge(rc["x0"], rc["x1"], (rc["top"] + rc["bottom"]) / 2))
+    if len(v_edges) < 2:
+        return {}
+    h_edges = []
+    for h in h_cands:
+        iv = [
+            v for v in v_edges
+            if v["top"] - 5 <= h["top"] <= v["bottom"] + 5
+            and h["x0"] - 5 <= v["x0"] <= h["x1"] + 5
+        ]
+        if (any(abs(h["x0"] - v["x0"]) <= 5 for v in iv) and any(abs(h["x1"] - v["x0"]) <= 5 for v in iv)) or any(
+            h["x0"] + 5 < v["x0"] < h["x1"] - 5 for v in iv
+        ):
+            h_edges.append(h)
+    if len(h_edges) < 2:
+        return {}
+    return {
+        "vertical_strategy": "explicit",
+        "horizontal_strategy": "explicit",
+        "explicit_vertical_lines": v_edges,
+        "explicit_horizontal_lines": h_edges,
+    }
+
+
+def _drop_empty_columns(rows, col_widths=None):
+    """Remove empty spacer columns (<10pt wide when widths are known, or any all-empty column without width metadata)."""
+    if not rows:
+        return rows
+    keep = [
+        j for j in range(len(rows[0]))
+        if any(r[j] for r in rows) or (col_widths is not None and j < len(col_widths) and col_widths[j] >= 10)
+    ]
+    return [[r[j] for j in keep] for r in rows] if keep else []
+
+
+def _bbox_overlap_ratio(a, b):
+    ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
+    ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    area_a = max(1.0, (a[2] - a[0]) * (a[3] - a[1]))
+    return ((ix1 - ix0) * (iy1 - iy0)) / area_a
+
+
+def _dedupe_tables(tables):
+    """Drop smaller nested sub-tables whose bbox lies inside a larger extracted table."""
+    kept = []
+    for item in sorted(tables, key=lambda it: (it[0][2] - it[0][0]) * (it[0][3] - it[0][1]), reverse=True):
+        b = item[0]
+        if any(o[0][0] - 2 <= b[0] and b[2] <= o[0][2] + 2 and o[0][1] - 2 <= b[1] and b[3] <= o[0][3] + 2 for o in kept):
+            continue
+        kept.append(item)
+    kept.sort(key=lambda it: (it[0][1], it[0][0]))
+    return kept
+
+
+def _extract_cell_text(cell_bbox, cell_words, annotations, fallback_text):
+    """Build cleaned cell text with preserved hyperlinks from words inside cell_bbox."""
+    if not cell_bbox or not cell_words:
+        return clean_cell(fallback_text)
+    cx0, ctop, cx1, cbot = cell_bbox
+    inside = [
+        w for w in cell_words
+        if cx0 - 1 <= (w["x0"] + w["x1"]) / 2 <= cx1 + 1 and ctop - 1 <= (w["top"] + w["bottom"]) / 2 <= cbot + 1
+    ]
+    if not inside:
+        return clean_cell(fallback_text)
+    wlines = []
+    for w in sorted(inside, key=lambda w: (round((w["top"] + w["bottom"]) / 2), w["x0"])):
+        if wlines:
+            prev_mid = (wlines[-1][-1]["top"] + wlines[-1][-1]["bottom"]) / 2
+            cur_mid = (w["top"] + w["bottom"]) / 2
+            if abs(prev_mid - cur_mid) <= 3:
+                wlines[-1].append(w)
+                continue
+        wlines.append([w])
+    rendered_lines = []
+    for wl in wlines:
+        wl.sort(key=lambda w: w["x0"])
+        rendered_lines.append(linked_words(wl, annotations) if annotations else " ".join(w["text"] for w in wl))
+    return clean_cell("\n".join(rendered_lines))
+
+
+def _canonical_col_bounds(t, nonempty_idx, keep):
+    """Derive non-None (x0, x1) bounds for each kept column across all rows."""
+    bounds = {}
+    for idx in nonempty_idx:
+        if idx >= len(t.rows):
+            continue
+        cells = t.rows[idx].cells
+        for j in keep:
+            c = cells[j] if j < len(cells) else None
+            if c is None:
+                continue
+            w = c[2] - c[0]
+            if j not in bounds or w < (bounds[j][1] - bounds[j][0]):
+                bounds[j] = (c[0], c[2])
+    return [bounds.get(j) for j in keep]
+
+
+def _cell_spans(t, nonempty_idx, keep, col_bounds):
+    """Extract structured cell metadata (colspan, rowspan) and header row count for HTML rendering."""
+    row_bounds = []
+    for idx in nonempty_idx:
+        cells = [c for c in (t.rows[idx].cells if idx < len(t.rows) else []) if c is not None]
+        row_bounds.append((min(c[1] for c in cells), max(c[3] for c in cells)) if cells else None)
+    grid_cells = []
+    seen_bboxes = set()
+    for r_pos, idx in enumerate(nonempty_idx):
+        if idx >= len(t.rows):
+            continue
+        trow_cells = t.rows[idx].cells
+        for c_pos, j in enumerate(keep):
+            cb = trow_cells[j] if j < len(trow_cells) else None
+            if cb is None:
+                continue
+            key = (round(cb[0], 1), round(cb[1], 1), round(cb[2], 1), round(cb[3], 1))
+            if key in seen_bboxes:
+                continue
+            seen_bboxes.add(key)
+            colspan = sum(1 for b in col_bounds if b and cb[0] - 2 <= b[0] and b[1] <= cb[2] + 2) or 1
+            rowspan = sum(1 for rb in row_bounds if rb and cb[1] - 2 <= rb[0] and rb[1] <= cb[3] + 2) or 1
+            grid_cells.append((r_pos, c_pos, colspan, rowspan, cb))
+    return grid_cells
+
+
+def _process_table(t, include_columns=False, page_words=None, annotations=None):
+    """Extract, clean, and normalize a single pdfplumber Table object."""
+    raw_extract = t.extract()
+    nonempty_idx = [idx for idx, r in enumerate(raw_extract) if r and any(clean_cell(c) for c in r)]
+    if not nonempty_idx:
+        return None
+    raw_rows = []
+    for idx in nonempty_idx:
+        r = raw_extract[idx]
+        trow = t.rows[idx] if idx < len(t.rows) else None
+        out_r = []
+        for col_i, c in enumerate(r):
+            cbbox = trow.cells[col_i] if (trow and col_i < len(trow.cells)) else None
+            if page_words is not None and cbbox is not None:
+                out_r.append(_extract_cell_text(cbbox, page_words, annotations, c))
+            else:
+                out_r.append(clean_cell(c))
+        raw_rows.append(out_r)
+    width = max(len(r) for r in raw_rows)
+    padded = [r + [""] * (width - len(r)) for r in raw_rows]
+    col_widths = []
+    for j in range(width):
+        widths = [
+            t.rows[idx].cells[j][2] - t.rows[idx].cells[j][0]
+            for idx in nonempty_idx
+            if idx < len(t.rows) and j < len(t.rows[idx].cells) and t.rows[idx].cells[j]
+        ]
+        col_widths.append(min(widths) if widths else 0)
+    keep = [j for j in range(width) if any(r[j] for r in padded) or col_widths[j] >= 10]
+    rows = [[r[j] for j in keep] for r in padded] if keep else []
+    if len(rows) < 2 or not rows[0] or len(rows[0]) < 2:
+        return None
+    col_bounds = _canonical_col_bounds(t, nonempty_idx, keep)
+    spans = _cell_spans(t, nonempty_idx, keep, col_bounds)
+    row0_has_colspan = any(r == 0 and cs > 1 for r, _c, cs, _rs, _cb in spans)
+    if row0_has_colspan and len(rows) >= 4 and sum(bool(c) for c in rows[1]) <= 1 and sum(bool(c) for c in rows[2]) >= 2:
+        header_rows = 3
+    elif row0_has_colspan and len(rows) >= 3:
+        header_rows = 2
+    else:
+        header_rows = 1
+    cell_boxes = [
+        t.rows[idx].cells[j]
+        for idx in nonempty_idx if idx < len(t.rows)
+        for j in keep if j < len(t.rows[idx].cells) and t.rows[idx].cells[j]
+    ]
+    struct = {
+        "rows": rows,
+        "header_rows": header_rows,
+        "spans": [(r, c, cs, rs) for r, c, cs, rs, _cb in spans],
+        "row0_bold": _row_is_bold(t, nonempty_idx[0], page_words) if page_words else True,
+    }
+    data = (t.bbox, rows)
+    if include_columns:
+        data += (col_bounds, col_bounds, cell_boxes, struct)
+    return data
+
+
+def _row_is_bold(t, row_idx, page_words):
+    """Return True if the majority of words inside row_idx are bold."""
+    if row_idx >= len(t.rows) or not page_words:
+        return False
+    cells = [c for c in t.rows[row_idx].cells if c is not None]
+    if not cells:
+        return False
+    rwords = [
+        w for w in page_words
+        if any(c[0] - 1 <= (w["x0"] + w["x1"]) / 2 <= c[2] + 1 and c[1] - 1 <= (w["top"] + w["bottom"]) / 2 <= c[3] + 1 for c in cells)
+    ]
+    if not rwords:
+        return False
+    return sum(("bold" in w["fontname"].lower()) or ("black" in w["fontname"].lower()) for w in rwords) >= len(rwords) / 2
+
+
+def _is_warm_color(color):
+    """Return True when a PDF fill/stroke color is yellow, amber, orange, or red (warning callout)."""
+    if isinstance(color, (list, tuple)) and len(color) == 3:
+        r, g, b = (float(x) for x in color)
+        return r > b + 0.12 and (r >= 0.65 or g >= 0.5)
+    if isinstance(color, (list, tuple)) and len(color) == 4:
+        c, m, y, k = (float(x) for x in color)
+        return (y > c + 0.15 or m > c + 0.15) and k < 0.4
+    return False
+
+
+def _is_nonwhite_fill(color):
+    if color is None:
+        return False
+    if isinstance(color, (int, float)):
+        return 0.05 <= float(color) <= 0.97
+    if isinstance(color, (list, tuple)):
+        if len(color) == 1:
+            return 0.05 <= float(color[0]) <= 0.97
+        if len(color) == 3:
+            return min(float(x) for x in color) < 0.97
+        if len(color) == 4:
+            return max(float(x) for x in color) > 0.03
+    return False
+
+
+def find_callouts(page, table_bboxes, words):
+    """Detect single-box bordered or tinted callout/warning regions outside tables."""
+    cands = []
+    for rc in getattr(page, "rects", []) or []:
+        w, h = rc["x1"] - rc["x0"], rc["bottom"] - rc["top"]
+        if w < 120 or h < 22 or h > 0.45 * float(page.height):
+            continue
+        bbox = (rc["x0"], rc["top"], rc["x1"], rc["bottom"])
+        if any(_bbox_overlap_ratio(bbox, tb) > 0.1 or _bbox_overlap_ratio(tb, bbox) > 0.1 for tb in table_bboxes):
+            continue
+        has_border = bool(rc.get("stroke")) and _is_dark_color(rc.get("stroking_color"))
+        has_fill = bool(rc.get("fill")) and _is_nonwhite_fill(rc.get("non_stroking_color"))
+        if not (has_border or has_fill):
+            continue
+        inside = [
+            wd for wd in words
+            if bbox[0] - 1 <= (wd["x0"] + wd["x1"]) / 2 <= bbox[2] + 1
+            and bbox[1] - 1 <= (wd["top"] + wd["bottom"]) / 2 <= bbox[3] + 1
+        ]
+        if len(inside) < 3:
+            continue
+        small_img = any(
+            bbox[0] - 2 <= im["x0"] and im["x1"] <= bbox[2] + 2
+            and bbox[1] - 2 <= im["top"] and im["bottom"] <= bbox[3] + 2
+            for im in (getattr(page, "images", []) or [])
+        )
+        warm = _is_warm_color(rc.get("non_stroking_color")) or _is_warm_color(rc.get("stroking_color"))
+        first_txt = " ".join(wd["text"] for wd in sorted(inside, key=lambda x: (round(x["top"]), x["x0"]))[:4]).lower()
+        is_warn = warm or small_img or bool(re.match(r"^(warning|caution|important|alert|note\b)", first_txt))
+        cands.append((bbox, "warn" if is_warn else "info"))
+    # Also catch 1-row bordered boxes (which find_tables skips because len(rows) < 2)
     try:
-        for t in page.find_tables():
-            rows = [[clean_cell(c) for c in r] for r in t.extract() if r and any(clean_cell(c) for c in r)]
-            if len(rows) >= 2 and max(len(r) for r in rows) >= 2:
-                width = max(len(r) for r in rows)
-                data = (t.bbox, [r + [""] * (width - len(r)) for r in rows])
-                if include_columns:
-                    def columns(row):
-                        return [(c[0], c[2]) if c else None for c in row.cells]
-                    data += (columns(t.rows[0]), columns(t.rows[-1]))
-                out.append(data)
-    except Exception:  # noqa: BLE001  (a table the library cannot parse stays as plain text lines)
-        return []
+        one_row_tabs = page.find_tables()
+    except Exception:  # noqa: BLE001
+        one_row_tabs = []
+    for t in one_row_tabs:
+        if len(t.rows) != 1 or not (1 <= len(t.rows[0].cells) <= 2):
+            continue
+        bbox = t.bbox
+        w, h = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        if w < 120 or h < 22 or h > 0.45 * float(page.height):
+            continue
+        if any(_bbox_overlap_ratio(bbox, tb) > 0.1 or _bbox_overlap_ratio(tb, bbox) > 0.1 for tb in table_bboxes):
+            continue
+        inside = [
+            wd for wd in words
+            if bbox[0] - 1 <= (wd["x0"] + wd["x1"]) / 2 <= bbox[2] + 1
+            and bbox[1] - 1 <= (wd["top"] + wd["bottom"]) / 2 <= bbox[3] + 1
+        ]
+        if len(inside) < 3:
+            continue
+        small_img = any(
+            bbox[0] - 2 <= im["x0"] and im["x1"] <= bbox[2] + 2
+            and bbox[1] - 2 <= im["top"] and im["bottom"] <= bbox[3] + 2
+            for im in (getattr(page, "images", []) or [])
+        )
+        first_txt = " ".join(wd["text"] for wd in sorted(inside, key=lambda x: (round(x["top"]), x["x0"]))[:4]).lower()
+        is_warn = small_img or bool(re.match(r"^(warning|caution|important|alert|note\b)", first_txt))
+        cands.append((bbox, "warn" if is_warn else "info"))
+    # Keep outermost box if bordered+shaded rects stack
+    out = []
+    for bbox, kind in sorted(cands, key=lambda it: (it[0][2] - it[0][0]) * (it[0][3] - it[0][1]), reverse=True):
+        if any(o[0][0] - 3 <= bbox[0] and bbox[2] <= o[0][2] + 3 and o[0][1] - 3 <= bbox[1] and bbox[3] <= o[0][3] + 3 for o in out):
+            continue
+        out.append((bbox, kind))
     return out
 
 
-def table_to_md(rows):
-    """GitHub-style pipe table; the first row is the header."""
+def find_tables(page, include_columns=False, page_words=None, annotations=None):
+    """Ruled tables on a page as [(bbox, rows, ...)]; tables with fewer than 2 rows or 2 columns are ignored."""
+    candidates = []
+    settings = _grid_table_settings(page)
+    explicit_tables = []
+    if settings:
+        try:
+            explicit_tables = page.find_tables(table_settings=settings)
+        except Exception:  # noqa: BLE001
+            explicit_tables = []
+    for t in explicit_tables:
+        try:
+            res = _process_table(t, include_columns=include_columns, page_words=page_words, annotations=annotations)
+            if res:
+                candidates.append(res)
+        except Exception:  # noqa: BLE001
+            continue
+    try:
+        default_tables = page.find_tables()
+    except Exception:  # noqa: BLE001
+        default_tables = []
+    for t in default_tables:
+        if any(_bbox_overlap_ratio(t.bbox, c[0]) > 0.2 or _bbox_overlap_ratio(c[0], t.bbox) > 0.2 for c in candidates):
+            continue
+        try:
+            res = _process_table(t, include_columns=include_columns, page_words=page_words, annotations=annotations)
+            if res:
+                candidates.append(res)
+        except Exception:  # noqa: BLE001
+            continue
+    return _dedupe_tables(candidates)
+
+
+def table_to_md(rows, header_rows=1, spans=None):
+    """GitHub-style pipe table; flattens multi-row group headers into the single Markdown header row."""
     esc = lambda c: c.replace("|", "\\|")
-    out = ["| " + " | ".join(esc(c) for c in rows[0]) + " |", "|" + "---|" * len(rows[0])]
-    out += ["| " + " | ".join(esc(c) for c in r) + " |" for r in rows[1:]]
+    if header_rows > 1 and len(rows) > header_rows and spans:
+        col_n = len(rows[0])
+        hdr = [""] * col_n
+        top_labels = [""] * col_n
+        for r, c, cs, _rs in spans:
+            if r == 0 and c < len(rows[0]) and rows[0][c]:
+                for k in range(c, min(col_n, c + cs)):
+                    top_labels[k] = rows[0][c]
+        for k in range(col_n):
+            sub = rows[1][k] if k < len(rows[1]) else ""
+            top = top_labels[k]
+            if top and sub and top != sub:
+                hdr[k] = f"{top} — {sub}"
+            else:
+                hdr[k] = sub or top
+        body = rows[header_rows:]
+    else:
+        hdr, body = rows[0], rows[1:]
+    out = ["| " + " | ".join(esc(c) for c in hdr) + " |", "|" + "---|" * len(hdr)]
+    out += ["| " + " | ".join(esc(c) for c in r) + " |" for r in body]
     return "\n".join(out)
 
 
 def chars_of(l):
-    """Characters a line contributes to the coverage check: text lines, tables, and image captions."""
+    """Characters a line contributes to the coverage check: text lines, tables, callouts, and image captions."""
     if l.get("image"):
         return len(l.get("caption") or "")
+    if l.get("callout"):
+        return len(l.get("raw_text") or l["text"])
     if l.get("synthetic"):
         return len(l["text"]) if l.get("table") else 0
     return len(l["text"])
@@ -302,7 +722,11 @@ def linked_words(words, annotations):
     def flush():
         if label:
             text = " ".join(label)
-            chunks.append(f"[{text}]({current})" if current else text)
+            if current:
+                esc = text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+                chunks.append(f"[{esc}]({current})")
+            else:
+                chunks.append(text)
             label.clear()
     for word in words:
         x = (word["x0"] + word["x1"]) / 2
@@ -344,23 +768,34 @@ def extract_lines(pdf_path):
                 elif "Link" in str(annot.get("data", {}).get("Subtype", "")):
                     link_stats["unsupported"] += 1
             words = page.extract_words(extra_attrs=["size", "fontname"], keep_blank_chars=False)
-            tables = find_tables(page, include_columns=True)
+            tables = find_tables(page, include_columns=True, page_words=words, annotations=annotations)
             if tables:
+                cell_boxes = [cb for _, _, _, _, cbs, _ in tables for cb in cbs]
                 words = [w for w in words if not any(
-                    b[0] - 1 <= (w["x0"] + w["x1"]) / 2 <= b[2] + 1 and b[1] - 1 <= (w["top"] + w["bottom"]) / 2 <= b[3] + 1
-                    for b, _, _, _ in tables)]
+                    cb[0] - 1 <= (w["x0"] + w["x1"]) / 2 <= cb[2] + 1 and cb[1] - 1 <= (w["top"] + w["bottom"]) / 2 <= cb[3] + 1
+                    for cb in cell_boxes)]
+            callouts = find_callouts(page, [b for b, _, _, _, _, _ in tables], words)
+            if callouts:
+                words = [w for w in words if not any(
+                    cb[0] - 1 <= (w["x0"] + w["x1"]) / 2 <= cb[2] + 1 and cb[1] - 1 <= (w["top"] + w["bottom"]) / 2 <= cb[3] + 1
+                    for cb, _ in callouts)]
             rows = []
-            for w in sorted(words, key=lambda w: (round(w["top"]), w["x0"])):
-                if rows and abs(rows[-1][-1]["top"] - w["top"]) <= 3:
-                    rows[-1].append(w)
-                else:
-                    rows.append([w])
+            for w in sorted(words, key=lambda w: (round((w["top"] + w["bottom"]) / 2), w["x0"])):
+                if rows:
+                    prev_mid = (rows[-1][-1]["top"] + rows[-1][-1]["bottom"]) / 2
+                    cur_mid = (w["top"] + w["bottom"]) / 2
+                    if abs(prev_mid - cur_mid) <= 3:
+                        rows[-1].append(w)
+                        continue
+                rows.append([w])
             count = 0
             for row in rows:
                 row.sort(key=lambda w: w["x0"])
-                text = " ".join(w["text"] for w in row).strip()
+                text = _normalize_pua(" ".join(w["text"] for w in row).strip())
                 if not text:
                     continue
+                for w in row:
+                    w["text"] = _normalize_pua(w["text"])
                 size = round(max(w["size"] for w in row) * 2) / 2
                 bold = sum(("bold" in w["fontname"].lower()) or ("black" in w["fontname"].lower())
                            for w in row) > len(row) / 2
@@ -368,10 +803,35 @@ def extract_lines(pdf_path):
                               "top": min(w["top"] for w in row), "bottom": max(w["bottom"] for w in row),
                               "x0": min(w["x0"] for w in row), "h": float(page.height)})
                 count += len(text)
-            for bbox, trows, first_cols, last_cols in tables:
-                lines.append({"page": pno, "text": table_to_md(trows), "size": 0, "bold": False, "top": bbox[1],
+            for bbox, ckind in callouts:
+                cwords = [
+                    w for w in page.extract_words(extra_attrs=["size", "fontname"], keep_blank_chars=False)
+                    if bbox[0] - 1 <= (w["x0"] + w["x1"]) / 2 <= bbox[2] + 1 and bbox[1] - 1 <= (w["top"] + w["bottom"]) / 2 <= bbox[3] + 1
+                ]
+                crows = []
+                for w in sorted(cwords, key=lambda w: (round((w["top"] + w["bottom"]) / 2), w["x0"])):
+                    if crows and abs((crows[-1][-1]["top"] + crows[-1][-1]["bottom"]) / 2 - (w["top"] + w["bottom"]) / 2) <= 3:
+                        crows[-1].append(w)
+                    else:
+                        crows.append([w])
+                clines = []
+                for crow in crows:
+                    crow.sort(key=lambda w: w["x0"])
+                    clines.append(linked_words(crow, annotations) if annotations else " ".join(w["text"] for w in crow))
+                ctext = re.sub(r"\s+", " ", " ".join(clines)).strip()
+                if ctext:
+                    prefix = "[!WARNING] " if ckind == "warn" else "[!NOTE] "
+                    lines.append({"page": pno, "text": f"> {prefix}{ctext}", "size": 0, "bold": False, "top": bbox[1],
+                                  "bottom": bbox[3], "x0": bbox[0], "h": float(page.height), "level": 0,
+                                  "synthetic": True, "callout": ckind, "raw_text": ctext})
+                    count += len(ctext)
+            for bbox, trows, first_cols, last_cols, _cell_boxes, struct in tables:
+                lines.append({"page": pno, "text": table_to_md(trows, struct["header_rows"], struct["spans"]),
+                              "size": 0, "bold": False, "top": bbox[1],
                               "bottom": bbox[3], "x0": bbox[0], "h": float(page.height), "level": 0,
                               "synthetic": True, "table": True, "rows": trows,
+                              "header_rows": struct["header_rows"], "spans": struct["spans"],
+                              "row0_bold": struct["row0_bold"],
                               "columns_first": first_cols, "columns_last": last_cols})
             page_lines = [l for l in lines if l["page"] == pno]
             page_lines.sort(key=lambda l: l["top"])
@@ -391,12 +851,12 @@ def strip_furniture(lines, page_count):
     def at_edge(line):
         return line["top"] < 0.08 * line["h"] or line["bottom"] > 0.92 * line["h"]
 
-    counts = Counter(key(l) for l in lines if at_edge(l))
+    counts = Counter(key(l) for l in lines if not l.get("synthetic") and at_edge(l))
     limit = max(3, int(0.4 * page_count))
     drop = {k for k, c in counts.items() if c >= limit}
     out = []
     for l in lines:
-        if at_edge(l) and (key(l) in drop or re.fullmatch(
+        if not l.get("synthetic") and at_edge(l) and (key(l) in drop or re.fullmatch(
                 r"(page\s*)?\d{1,4}(\s*(of|/)\s*\d{1,4})?", l["text"].strip(), re.I)):
             continue
         out.append(l)
@@ -712,32 +1172,62 @@ def merge_table_continuations(lines, warnings=None):
                     and not re.search(r'[.!?:;]\s*$', last_row[nonempty[0]])
                     and bool(re.match(r'^[a-z]', first_row[nonempty[0]].strip()))
                 )
+                hdr_norm = lambda row: [re.sub(r'\s+', ' ', c).strip().lower() for c in row]
+                hdr_n = previous.get('header_rows', 1)
                 repeated_header = (
-                    len(first_row) == len(previous['rows'][0])
-                    and [norm(c) for c in first_row] == [norm(c) for c in previous['rows'][0]]
-                    and any(norm(c) for c in first_row)
-                    and len(line['rows']) >= 2
+                    len(line['rows']) > hdr_n
+                    and all(
+                        len(line['rows'][hi]) == len(previous['rows'][hi])
+                        and hdr_norm(line['rows'][hi]) == hdr_norm(previous['rows'][hi])
+                        and any(hdr_norm(line['rows'][hi]))
+                        for hi in range(min(hdr_n, len(previous['rows'])))
+                    )
                 )
-                # Without a repeated header, only merge unheadered rows that look like data (e.g. contain digits)
-                # rather than a fresh text-only table header.
+                # Also merge an unheadered continuation when row 0 has sparse/empty cells (e.g. a section sub-row)
+                # or a standalone numeric token, or is non-bold when the previous table has a bold header.
+                sparse_cont = (
+                    len(first_row) == len(last_row)
+                    and (any(not c.strip() for c in first_row) or line.get('row0_bold') is False)
+                )
                 data_continuation = (
                     len(first_row) == len(last_row)
-                    and any(re.search(r'\d', c) for c in first_row)
+                    and any(re.fullmatch(r'[\$€£]?-?\d[\d.,]*%?', c.strip()) for c in first_row)
                 )
-                if split_cell or repeated_header or data_continuation:
+                if split_cell or repeated_header or data_continuation or sparse_cont:
                     copy = dict(previous)
                     copy['rows'] = [r[:] for r in previous['rows']]
+                    prev_spans = list(previous.get('spans') or [])
+                    base_r = len(previous['rows'])
                     if split_cell:
                         col = nonempty[0]
                         copy['rows'][-1][col] = copy['rows'][-1][col].rstrip() + ' ' + first_row[col].lstrip()
                         copy['rows'].extend([r[:] for r in line['rows'][1:]])
+                        skip_r = 1
                     elif repeated_header:
-                        copy['rows'].extend([r[:] for r in line['rows'][1:]])
+                        rem = [r[:] for r in line['rows'][hdr_n:]]
+                        rem_nonempty = [i for i, cell in enumerate(rem[0]) if cell.strip()] if rem else []
+                        if (rem and len(rem[0]) == len(last_row) and len(rem_nonempty) == 1
+                                and bool(last_row[rem_nonempty[0]].strip())
+                                and not re.search(r'[.!?:;]\s*$', last_row[rem_nonempty[0]])
+                                and bool(re.match(r'^[a-z]', rem[0][rem_nonempty[0]].strip()))):
+                            col = rem_nonempty[0]
+                            copy['rows'][-1][col] = copy['rows'][-1][col].rstrip() + ' ' + rem[0][col].lstrip()
+                            copy['rows'].extend(rem[1:])
+                            skip_r = hdr_n + 1
+                        else:
+                            copy['rows'].extend(rem)
+                            skip_r = hdr_n
                     else:
                         copy['rows'].extend([r[:] for r in line['rows']])
-                    copy['text'] = table_to_md(copy['rows'])
+                        skip_r = 0
+                    if prev_spans and line.get('spans'):
+                        for r_i, c_i, cs, rs in line['spans']:
+                            if r_i >= skip_r:
+                                prev_spans.append((base_r + (r_i - skip_r), c_i, cs, rs))
+                        copy['spans'] = prev_spans
+                    copy['text'] = table_to_md(copy['rows'], copy.get('header_rows', 1), copy.get('spans'))
                     copy['source_pages'] = previous.get('source_pages', []) + [line['page']]
-                    copy['bottom'], copy['h'], copy['columns_last'] = line['bottom'], line['h'], line['columns_last']
+                    copy['bottom'], copy['h'], copy['columns_last'] = line['bottom'], line['h'], line.get('columns_last', [])
                     merged[-1] = copy
                     continue
                 if warnings is not None:
@@ -848,7 +1338,10 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
             stack.append(x)
             m = re.match(r"^(\d{1,2}[.)]|[a-z][.)])\s+(.*)", t)
             linked = l.get("linked_text", t)
-            marker, text = (m.group(1), re.sub(r"^\d{1,2}[.)]\s+|^[a-z][.)]\s+", "", linked)) if m else ("-", BULLET.sub("", linked))
+            if m and not re.match(r"^o\s+", t):
+                marker, text = m.group(1), re.sub(r"^\d{1,2}[.)]\s+|^[a-z][.)]\s+", "", linked)
+            else:
+                marker, text = "-", BULLET.sub("", linked)
             cur = {"kind": "item", "text": [text], "prefix": "   " * indent + marker + " "}
         else:
             gap = (l["top"] - prev["bottom"]) if prev and prev["page"] == l["page"] else 0
@@ -912,7 +1405,7 @@ def cmd_build(a):
     shutil.rmtree(stage, ignore_errors=True)
     os.makedirs(stage)
     front = lines[:starts[0]]
-    if sum(chars_of(l) for l in front) > 200 or any(l.get("image") for l in front):
+    if sum(chars_of(l) for l in front) > 200 or any(l.get("image") or l.get("table") for l in front):
         topics.insert(0, {"title": FRONT_TITLE, "level": 1, "start_page": front[0]["page"],
                           "start_heading": "", "source": "auto"})
         starts.insert(0, 0)
@@ -930,7 +1423,7 @@ def cmd_build(a):
                         "tables": sum(1 for l in seg if l.get("table")), "seg": seg, "file": None})
     # a heading with no text of its own, directly followed by a deeper topic, is a group heading in the index
     for i, e in enumerate(entries[:-1]):
-        e["group"] = e["chars"] < 40 + len(e["title"]) and not e["images"] and entries[i + 1]["level"] > e["level"]
+        e["group"] = e["chars"] < 40 + len(e["title"]) and not e["images"] and not e["tables"] and entries[i + 1]["level"] > e["level"]
     entries[-1]["group"] = False
     pages_list = [e for e in entries if not e["group"]]
     fmt = a.format

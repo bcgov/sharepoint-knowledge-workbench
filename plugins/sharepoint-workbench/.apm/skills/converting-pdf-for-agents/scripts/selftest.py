@@ -181,6 +181,18 @@ def main():
     hdr_warns = []
     check("tables: independent text-header tables stay separate and are flagged",
           len(convert_pdf.merge_table_continuations([first, diff_hdrs], hdr_warns)) == 2 and bool(hdr_warns))
+    yr_hdr = dict(continued, rows=[["2026 Program", "Revised Amount", "Notes"], ["Program B", "Two", "Ok"]])
+    check("tables: new table with year in header does not merge on digit heuristic",
+          len(convert_pdf.merge_table_continuations([first, yr_hdr])) == 2)
+    dash_html, _ = render_outputs.md_to_html("| Field | Value |\n|---|---|\n| --- | --- |\n\n| stray pipe prose\n")
+    check("tables: separator-like data row preserved and stray pipe prose does not crash",
+          "<td>---</td>" in dash_html and "<p>| stray pipe prose</p>" in dash_html)
+    edge_tabs = [
+        {"page": p, "text": "| H1 | H2 |\n|---|---|\n| 1 | 2 |", "top": 740, "bottom": 780, "h": 792, "synthetic": True, "table": True}
+        for p in (1, 2, 3, 4)
+    ]
+    check("tables: strip_furniture preserves synthetic tables touching page margin",
+          len(convert_pdf.strip_furniture(edge_tabs, 4)) == 4)
     list_lines = [dict(page=p, text=t, level=0, top=y, bottom=y+10, x0=x, size=10) for p, y, x, t in
                   [(32, 660, 30, 'a) Last name'), (32, 680, 30, 'b) First name that wraps'), (32, 692, 42, 'with hanging indent'), (33, 80, 30, 'c) Middle name'), (33, 100, 30, 'd) Date of birth')]]
     list_md = convert_pdf.body_to_md(list_lines, 'Example', 1, 'example.pdf')
@@ -206,6 +218,39 @@ def main():
     ]
     convert_pdf.mark_headings(wrapped_head)
     check("mark_headings: wrapped heading preserves linked_text", wrapped_head[0]["linked_text"] == "Long Heading Part Two")
+    class _FakePage:
+        lines = [
+            {"x0": 40, "x1": 40, "top": 100, "bottom": 300},
+            {"x0": 180, "x1": 180, "top": 100, "bottom": 300},
+            {"x0": 540, "x1": 540, "top": 100, "bottom": 300},
+            {"x0": 40, "x1": 540, "top": 100, "bottom": 100},
+            {"x0": 40, "x1": 540, "top": 120, "bottom": 120},
+            {"x0": 40, "x1": 540, "top": 300, "bottom": 300},
+            {"x0": 45, "x1": 145, "top": 135, "bottom": 135},   # link underline inside col 1
+        ]
+        rects = [
+            {"x0": 45, "x1": 130, "top": 150, "bottom": 151, "non_stroking_color": (0.02, 0.39, 0.76)},  # blue link underline
+            {"x0": 45, "x1": 175, "top": 450, "bottom": 451, "non_stroking_color": 0.0},  # unrelated dark rule below table
+            {"x0": 40, "x1": 540, "top": 100, "bottom": 120, "non_stroking_color": (0.85, 0.92, 0.82)},  # green header shading
+            {"x0": 40, "x1": 40.5, "top": 100, "bottom": 300, "non_stroking_color": 0.0},  # Word 0.5pt vertical border
+            {"x0": 40, "x1": 540, "top": 100, "bottom": 100.5, "non_stroking_color": 0.0}, # Word 0.5pt horizontal border
+        ]
+    gs = convert_pdf._grid_table_settings(_FakePage())
+    check("tables: thin dark border rects kept and colored/non-intersecting rules ignored",
+          len(gs.get("explicit_vertical_lines", [])) == 4 and len(gs.get("explicit_horizontal_lines", [])) == 4)
+    deduped = convert_pdf._dedupe_tables([((40, 100, 540, 300), [["A", "B"], ["1", "2"]]), ((42, 120, 180, 200), [["x", "y"], ["3", "4"]])])
+    check("tables: nested sub-tables are deduplicated", len(deduped) == 1)
+    bracket_words = [{"text": "For", "x0": 0, "x1": 15, "top": 0, "bottom": 10},
+                     {"text": "[Children]", "x0": 17, "x1": 60, "top": 0, "bottom": 10},
+                     {"text": "Rules", "x0": 62, "x1": 90, "top": 0, "bottom": 10}]
+    bracket_md = convert_pdf.linked_words(bracket_words, [{"x0": 0, "x1": 95, "top": 0, "bottom": 10, "uri": "fcm_manual.pdf#page=531"}])
+    bracket_html = render_outputs.inline(bracket_md)
+    check("links: nested square brackets in link text render cleanly in HTML",
+          bracket_html == '<a href="fcm_manual.pdf#page=531">For [Children] Rules</a>')
+    cell_md = convert_pdf.clean_cell("• First bullet\nwrapped line\n• Second bullet")
+    cell_html, _ = render_outputs.md_to_html(f"| Col |\n|---|\n| {cell_md} |")
+    check("tables: multi-bullet cell preserves <br> breaks", cell_md == "• First bullet wrapped line<br>• Second bullet" and "<br>• Second bullet" in cell_html)
+    check("tables: empty phantom columns dropped", convert_pdf._drop_empty_columns([["A", "", "B"], ["1", "", "2"]]) == [["A", "B"], ["1", "2"]])
     check("HTML sidebar is sticky on desktop and print hides crumbs/onpage",
           "position:sticky" in css and "max-height:calc(100vh - 2rem)" in css and ".crumbs,.onpage" in css)
     bundled = a.pdf is None
@@ -330,6 +375,83 @@ def main():
             rc, so, se = run("plan", pdf, "--work", os.path.join(work, "work-" + tag))
             return json.loads(so)["topics_file"]
         extra_cases(work, topics_for)
+    ok = all(results)
+    if bundled:
+        try:
+            import io, pdfplumber
+            stream = (
+                b"0.75 0.85 0.65 rg 50 700 500 20 re f 0 0 0 rg "
+                b"50 720 500 0.5 re f 50 700 500 0.5 re f 50 650 500 0.5 re f 50 600 500 0.5 re f "
+                b"50 600 0.5 120 re f 180 600 0.5 120 re f 550 600 0.5 120 re f "
+                b"0.02 0.25 0.75 rg 55 678 95 0.6 re f 0 0 0 rg "
+                b"BT /F1 10 Tf 55 706 Td (Chapter) Tj ET BT /F1 10 Tf 185 706 Td (Summary) Tj ET "
+                b"BT /F1 10 Tf 55 680 Td (3 - Rules) Tj ET BT /F1 10 Tf 185 680 Td (- Item 1) Tj ET "
+                b"BT /F1 10 Tf 185 666 Td (- Item 2) Tj ET BT /F1 10 Tf 55 630 Td (9 - Orders) Tj ET "
+                b"BT /F1 10 Tf 185 630 Td (- Item 3) Tj ET"
+            )
+            objs = [
+                b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+                b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+                b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n",
+                b"4 0 obj << /Length " + str(len(stream)).encode() + b" >> stream\n" + stream + b"\nendstream endobj\n",
+                b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+            ]
+            pdf_bytes = b"%PDF-1.4\n"
+            offs = []
+            for o in objs:
+                offs.append(len(pdf_bytes))
+                pdf_bytes += o
+            xref = len(pdf_bytes)
+            pdf_bytes += f"xref\n0 {len(objs)+1}\n0000000000 65535 f \n".encode()
+            for off in offs:
+                pdf_bytes += f"{off:010d} 00000 n \n".encode()
+            pdf_bytes += f"trailer << /Size {len(objs)+1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+            with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+                pg = pdf.pages[0]
+                pwords = pg.extract_words(extra_attrs=["size", "fontname"], keep_blank_chars=False)
+                annots = [{"x0": 52, "x1": 120, "top": 100, "bottom": 120, "uri": "manual.pdf#page=10"}]
+                wt = convert_pdf.find_tables(pg, include_columns=True, page_words=pwords, annotations=annots)
+            check("tables: Word stroke=0 thin black borders + blue underlines + cell links extract cleanly",
+                  len(wt) == 1 and len(wt[0][1]) == 3 and len(wt[0][1][0]) == 2
+                  and "[3 - Rules](manual.pdf#page=10)" in wt[0][1][1][0]
+                  and wt[0][1][1][1] == "- Item 1<br>- Item 2")
+            # Multi-row colspan header + sparse continuation
+            span_tab = {
+                "rows": [["Form", "Service Package*", "", "", ""], ["", "Applicant", "Other", "Server", "File"], ["Sub", "Yes", "Yes", "No", "Copy"]],
+                "header_rows": 2,
+                "spans": [(0, 0, 1, 2), (0, 1, 4, 1), (1, 1, 1, 1), (1, 2, 1, 1), (1, 3, 1, 1), (1, 4, 1, 1),
+                          (2, 0, 1, 1), (2, 1, 1, 1), (2, 2, 1, 1), (2, 3, 1, 1), (2, 4, 1, 1)],
+            }
+            span_html = render_outputs.render_table_html(span_tab)
+            check("tables: multi-row colspan/rowspan headers render in <thead>",
+                  'colspan="4"' in span_html and 'rowspan="2"' in span_html and span_html.count("<thead>") == 1
+                  and "<thead><tr><th" in span_html and "Applicant" in span_html.split("</thead>")[0])
+            sparse_cont = dict(continued, columns_first=cols, columns_last=cols,
+                               rows=[["Default Hearing", "", ""], ["Doc", "Yes", "No"]])
+            check("tables: sparse continuation row merges without becoming header",
+                  len(convert_pdf.merge_table_continuations([first, sparse_cont])) == 1)
+            # o sub-bullets + callout warning + inline code backticks
+            o_md = convert_pdf.body_to_md(
+                [dict(page=1, text="Present for signature.", level=0, top=100, bottom=112, x0=50, size=10),
+                 dict(page=1, text="o Summons to Hearing", level=0, top=115, bottom=127, x0=65, size=10)],
+                "Topic", 1, "doc.pdf"
+            )
+            check("lists: hollow o sub-bullet renders as list item, not trailing o",
+                  "- Summons to Hearing" in o_md and "signature. o" not in o_md)
+            callout_html, _ = render_outputs.md_to_html("> [!WARNING] In an early resolution registry.\n")
+            check("callouts: warning blockquote renders as .callout.warn",
+                  '<div class="callout warn"><p>In an early resolution registry.</p></div>' in callout_html)
+            code_html = render_outputs.inline("File `images/fig.png` ready")
+            check("inline: backticks render as <code> in HTML", code_html == "File <code>images/fig.png</code> ready")
+            h_html, h_heads = render_outputs.md_to_html("## [Forms Guide](manual.pdf#page=12)\n")
+            check("headings: On this page TOC strips Markdown link syntax from heading text",
+                  h_heads == [(2, "forms-guide", "Forms Guide")] and '<a href="manual.pdf#page=12">Forms Guide</a>' in h_html)
+            check("text: Wingdings PUA glyphs normalize to readable Unicode",
+                  convert_pdf._normalize_pua("\uf0b7 First \uf0fc Done \uf0d8 Next") == "• First ✓ Done → Next")
+            meta_sum = render_outputs.summarize({"title": "Changes", "seg": [{"table": True, "synthetic": True, "rows": [["[Chapter](m.pdf#page=1)", "Summary"]]}]})
+            check("summary: table-column summary strips Markdown links for <meta>", meta_sum == "Table with columns: Chapter, Summary.")
+        except ImportError:
+            pass
     ok = all(results)
     print(f"\n{sum(results)}/{len(results)} checks passed. Output kept in {work}")
     return 0 if ok else 1

@@ -55,19 +55,20 @@ def plain_text(seg):
 
 def summarize(e, limit=280):
     """First sentences of the topic's own prose, at most `limit` characters; tables and lists as fallbacks."""
-    text = re.sub(r"\s+", " ", plain_text(e["seg"])).strip()
+    text = re.sub(r"\s+", " ", _strip_md_links(plain_text(e["seg"]))).strip()
     if not text:
         tab = next((l for l in e["seg"] if l.get("table")), None)
         if tab:
-            return f"Table with columns: {', '.join(c for c in tab['rows'][0] if c)}."[:limit]
-        items = [LISTISH.sub("", l["text"]) for l in e["seg"] if not l.get("synthetic") and LISTISH.match(l["text"])]
+            cols = ", ".join(_strip_md_links(c).replace("<br>", " ") for c in tab["rows"][0] if c)
+            return f"Table with columns: {cols}."[:limit]
+        items = [LISTISH.sub("", _strip_md_links(l["text"])) for l in e["seg"] if not l.get("synthetic") and LISTISH.match(l["text"])]
         if items:
             return "; ".join(items[:3])[:limit]
         img = next((l for l in e["seg"] if l.get("image")), None)
         if img:
-            cap = img.get("caption") or f"Figure on PDF page {img['page']}"
+            cap = _strip_md_links(img.get("caption") or f"Figure on PDF page {img['page']}")
             return cap[:limit]
-        return e["title"][:limit]
+        return _strip_md_links(e["title"])[:limit]
     out = ""
     for sent in re.split(r"(?<=[a-z)\"'][.!?])\s+(?=[A-Z])", text):
         if out and len(out) + len(sent) + 1 > limit:
@@ -204,9 +205,25 @@ def write_agent_md_index(stage, entries, pages_list, title, pdf_name, n_pages, s
 
 
 # ----------------------------------------------------------------------------- Markdown subset -> HTML
+def _unescape_label(s):
+    return s.replace("\\[", "[").replace("\\]", "]").replace("\\\\", "\\")
+
+
+def _safe_href(raw):
+    href = _html.unescape(raw).strip()
+    if re.match(r"^(javascript|vbscript|data):", href, re.I):
+        return "#"
+    return _html.escape(href, quote=True)
+
+
 def inline(text):
-    t = _html.escape(text, quote=False)
-    t = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", lambda m: f'<a href="{_html.escape(_html.unescape(m.group(2)), quote=True)}">{m.group(1)}</a>', t)
+    t = _html.escape(text, quote=False).replace("&lt;br&gt;", "<br>")
+    t = re.sub(
+        r"\[((?:\\.|[^\]\\])+)\]\(([^)\s]+)\)",
+        lambda m: f'<a href="{_safe_href(m.group(2))}">{_unescape_label(m.group(1))}</a>',
+        t,
+    )
+    t = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", t)
     t = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", t)
     t = re.sub(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])", r"<em>\1</em>", t)
     return t.replace("\\|", "|")
@@ -224,11 +241,49 @@ def slug(text, seen):
 LIST_RE = re.compile(r"^(\s*)(-|\d{1,2}[.)]|[a-z][.)])\s+(.*)$")
 
 
-def md_to_html(md):
+def render_table_html(tab):
+    """Render a structured table dict (rows, header_rows, spans) into HTML5 with colspan/rowspan."""
+    rows = tab["rows"]
+    hdr_n = min(tab.get("header_rows", 1), len(rows))
+    span_map = {(r, c): (cs, rs) for r, c, cs, rs in (tab.get("spans") or [])}
+    covered = set()
+    for (r, c), (cs, rs) in span_map.items():
+        for dr in range(rs):
+            for dc in range(cs):
+                if dr or dc:
+                    covered.add((r + dr, c + dc))
+
+    def render_row(r_idx, is_head):
+        tag = "th" if is_head else "td"
+        cells_html = []
+        for c_idx, val in enumerate(rows[r_idx]):
+            if (r_idx, c_idx) in covered:
+                continue
+            cs, rs = span_map.get((r_idx, c_idx), (1, 1))
+            attrs = ""
+            if is_head:
+                attrs += ' scope="colgroup"' if cs > 1 else ' scope="col"'
+            if cs > 1:
+                attrs += f' colspan="{cs}"'
+            if rs > 1:
+                attrs += f' rowspan="{rs}"'
+            cells_html.append(f"<{tag}{attrs}>{inline(val)}</{tag}>")
+        return "<tr>" + "".join(cells_html) + "</tr>"
+
+    thead = "".join(render_row(r_idx, True) for r_idx in range(hdr_n))
+    tbody = "".join(render_row(r_idx, False) for r_idx in range(hdr_n, len(rows)))
+    return f'<div class="table-wrap"><table><thead>{thead}</thead><tbody>{tbody}</tbody></table></div>'
+
+
+def _strip_md_links(s):
+    return re.sub(r"\[((?:\\.|[^\]\\])+)\]\([^)\s]+\)", lambda m: _unescape_label(m.group(1)), s)
+
+
+def md_to_html(md, tables=None):
     """Convert the Markdown subset convert_pdf.py writes. Returns (html, headings[(level, id, text)])."""
     out, heads, seen = [], [], {"main"}   # "main" is the skip-link target id
     lines = md.split("\n")
-    i, para, stack = 0, [], []        # stack of (indent, closing tag)
+    i, para, stack, table_idx = 0, [], [], 0        # stack of [indent, kind, closing_tag, li_open]
 
     def flush_para():
         nonlocal para
@@ -257,23 +312,44 @@ def md_to_html(md):
             flush_para()
             close_lists()
             lv, text = len(m.group(1)), m.group(2).strip()
-            hid = slug(text, seen)
-            heads.append((lv, hid, text))
+            plain_head = _strip_md_links(text)
+            hid = slug(plain_head, seen)
+            heads.append((lv, hid, plain_head))
             out.append(f'<h{lv} id="{hid}">{inline(text)}</h{lv}>')
             i += 1
             continue
-        if ln.lstrip().startswith("|"):
+        if ln.lstrip().startswith("|") and i + 1 < len(lines) and lines[i + 1].lstrip().startswith("|"):
+            sep_cells = [c.strip() for c in re.split(r"(?<!\\)\|", lines[i + 1].strip())[1:-1]]
+            if sep_cells and all(re.fullmatch(r":?-{3,}:?", c) for c in sep_cells):
+                flush_para()
+                close_lists()
+                rows = []
+                while i < len(lines) and lines[i].lstrip().startswith("|"):
+                    cells = re.split(r"(?<!\\)\|", lines[i].strip())[1:-1]
+                    rows.append([c.strip() for c in cells])
+                    i += 1
+                if tables is not None and table_idx < len(tables):
+                    out.append(render_table_html(tables[table_idx]))
+                    table_idx += 1
+                else:
+                    if len(rows) >= 2 and all(re.fullmatch(r":?-{3,}:?", c) for c in rows[1]):
+                        rows.pop(1)
+                    if rows:
+                        th = "".join(f'<th scope="col">{inline(c)}</th>' for c in rows[0])
+                        tb = "".join("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in r) + "</tr>" for r in rows[1:])
+                        out.append(f'<div class="table-wrap"><table><thead><tr>{th}</tr></thead><tbody>{tb}</tbody></table></div>')
+                continue
+        if ln.lstrip().startswith("> "):
             flush_para()
             close_lists()
-            rows = []
-            while i < len(lines) and lines[i].lstrip().startswith("|"):
-                cells = re.split(r"(?<!\\)\|", lines[i].strip())[1:-1]
-                rows.append([c.strip() for c in cells])
+            qlines = []
+            while i < len(lines) and lines[i].lstrip().startswith(">"):
+                qlines.append(re.sub(r"^>\s?", "", lines[i].lstrip()))
                 i += 1
-            rows = [r for r in rows if not all(re.fullmatch(r":?-{3,}:?", c or "---") for c in r)]
-            th = "".join(f'<th scope="col">{inline(c)}</th>' for c in rows[0])
-            tb = "".join("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in r) + "</tr>" for r in rows[1:])
-            out.append(f'<div class="table-wrap"><table><thead><tr>{th}</tr></thead><tbody>{tb}</tbody></table></div>')
+            qtext = " ".join(x.strip() for x in qlines if x.strip())
+            cls = "callout warn" if qtext.startswith("[!WARNING]") else "callout"
+            qtext = re.sub(r"^\[!(?:WARNING|NOTE)\]\s*", "", qtext)
+            out.append(f'<div class="{cls}"><p>{inline(qtext)}</p></div>')
             continue
         im = IMG_MD.match(ln.strip())
         if im and ln.strip().startswith("!["):
@@ -434,7 +510,8 @@ def write_html_pages(stage, entries, pages_list, title, pdf_name, n_pages, body_
         prev_e = pages_list[k - 1] if k else None
         next_e = pages_list[k + 1] if k < total - 1 else None
         e["body_md"], e["summary"] = body_to_md(e["seg"], e["title"], e["level"], pdf_name), summarize(e)
-        body_html, heads = md_to_html(e["body_md"])
+        seg_tables = [l for l in e["seg"] if l.get("table")]
+        body_html, heads = md_to_html(e["body_md"], tables=seg_tables)
         trail = []
         if e.get("parent"):
             par = e["parent"]
