@@ -3,7 +3,7 @@ description: >
   When a session references a local background document (a prompt file, issue body, spec,
   or handoff doc), that document must be read and used before asking the human any
   interview/clarifying question it already answers.
-globs: ["**/*"]
+globs: "**/*"
 ---
 
 # Background Document Priority

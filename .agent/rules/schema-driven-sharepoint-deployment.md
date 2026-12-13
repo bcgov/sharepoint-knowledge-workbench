@@ -2,9 +2,7 @@
 description: >
   Schema/dependency definitions for a SharePoint migration must live in JSON,
   never hardcoded inside generated or hand-written deployment scripts.
-globs:
-  - "plugins/sharepoint-migration-planning/**/*.py"
-  - "plugins/sharepoint-migration-planning/assets/*.json"
+globs: "plugins/sharepoint-migration-planning/**/*.py, plugins/sharepoint-migration-planning/assets/*.json"
 ---
 
 ## Core principle
