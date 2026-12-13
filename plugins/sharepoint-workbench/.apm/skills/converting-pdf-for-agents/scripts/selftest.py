@@ -167,15 +167,47 @@ def main():
     joined = convert_pdf.merge_table_continuations([first, continued])
     check("tables: split cell joins across pages without creating a new header", len(joined) == 1 and
           joined[0]['rows'][1][2] == 'confirmation that the access is approved.' and joined[0]['source_pages'] == [35])
-    separate = dict(continued, rows=[["No", "Name", "Comments"], ["", "Next", "Other"]])
-    table_warnings = []
-    check("tables: ambiguous repeated headers stay separate and are flagged", len(convert_pdf.merge_table_continuations([first, separate], table_warnings)) == 2 and bool(table_warnings))
-    list_lines = [dict(page=p, text=t, level=0, top=y, bottom=y+10, x0=30, size=10) for p, y, t in
-                  [(32, 680, 'a) Last name'), (32, 700, 'b) First name'), (33, 80, 'c) Middle name'), (33, 100, 'd) Date of birth')]]
+    repeated_hdr = dict(continued, rows=[["No", "Name", "Comments"], ["", "Next", "Other"]])
+    merged_hdr = convert_pdf.merge_table_continuations([first, repeated_hdr])
+    check("tables: repeated headers merge across pages without duplicating header",
+          len(merged_hdr) == 1 and len(merged_hdr[0]['rows']) == 3 and merged_hdr[0]['rows'][2] == ["", "Next", "Other"])
+    direct_rows = dict(continued, rows=[["2", "Next", "Other"]])
+    merged_direct = convert_pdf.merge_table_continuations([first, direct_rows])
+    check("tables: continuing data rows merge across pages",
+          len(merged_direct) == 1 and len(merged_direct[0]['rows']) == 3)
+    diff_cols = dict(continued, columns_first=[(0, 50), (50, 200)], rows=[["A", "B"], ["1", "2"]])
+    check("tables: different column layouts stay separate", len(convert_pdf.merge_table_continuations([first, diff_cols])) == 2)
+    diff_hdrs = dict(continued, rows=[["Item", "Cost", "Date"], ["Pen", "Two", "Monday"]])
+    hdr_warns = []
+    check("tables: independent text-header tables stay separate and are flagged",
+          len(convert_pdf.merge_table_continuations([first, diff_hdrs], hdr_warns)) == 2 and bool(hdr_warns))
+    list_lines = [dict(page=p, text=t, level=0, top=y, bottom=y+10, x0=x, size=10) for p, y, x, t in
+                  [(32, 660, 30, 'a) Last name'), (32, 680, 30, 'b) First name that wraps'), (32, 692, 42, 'with hanging indent'), (33, 80, 30, 'c) Middle name'), (33, 100, 30, 'd) Date of birth')]]
     list_md = convert_pdf.body_to_md(list_lines, 'Example', 1, 'example.pdf')
     list_html, _ = render_outputs.md_to_html(list_md)
     check("lists: alphabetical sequence crosses pages as one list", list_html.count('<ol type="a">') == 1 and
           list_html.count('<li>') == 4 and list_html.index('PDF page 33') > list_html.index('</ol>'))
+    bullet_lines = [dict(page=p, text=t, level=0, top=y, bottom=y+10, x0=30, size=10) for p, y, t in
+                    [(10, 680, '- First item that wraps'), (11, 80, 'onto the next page'), (11, 100, '- Second bullet.')]]
+    bullet_md = convert_pdf.body_to_md(bullet_lines + [dict(page=12, text='New paragraph.', level=0, top=80, bottom=90, x0=30, size=10)], 'Example', 1, 'example.pdf')
+    bullet_html, _ = render_outputs.md_to_html(bullet_md)
+    check("lists: bulleted & wrapped items cross pages without absorbing next paragraph",
+          bullet_html.count('<ul>') == 1 and bullet_html.count('<li>') == 2 and 'wraps onto the next page' in bullet_html
+          and '<p>New paragraph.</p>' in bullet_html)
+    nested_html, _ = render_outputs.md_to_html("- Parent\n   - Child\n- Sibling\n1. First\n")
+    check("lists: nested lists sit inside parent <li> and marker-type switch closes <ul>",
+          '</li>\n<ul>' not in nested_html and '</li><ul>' not in nested_html and '</ul>\n<ol>' in nested_html)
+    table_only = [{"page": 1, "text": "| A |", "synthetic": True, "table": True, "size": 0, "bold": False, "top": 0, "bottom": 10, "h": 792}]
+    check("mark_headings: table-only lines do not crash", convert_pdf.mark_headings(table_only) == 0)
+    wrapped_head = [
+        {"page": 1, "text": "Long Heading", "linked_text": "Long Heading", "size": 18, "bold": True, "top": 50, "bottom": 65, "h": 792},
+        {"page": 1, "text": "Part Two", "linked_text": "Part Two", "size": 18, "bold": True, "top": 68, "bottom": 83, "h": 792},
+        {"page": 1, "text": "Body text here.", "linked_text": "Body text here.", "size": 11, "bold": False, "top": 100, "bottom": 112, "h": 792},
+    ]
+    convert_pdf.mark_headings(wrapped_head)
+    check("mark_headings: wrapped heading preserves linked_text", wrapped_head[0]["linked_text"] == "Long Heading Part Two")
+    check("HTML sidebar is sticky on desktop and print hides crumbs/onpage",
+          "position:sticky" in css and "max-height:calc(100vh - 2rem)" in css and ".crumbs,.onpage" in css)
     bundled = a.pdf is None
     if bundled:
         a.pdf = os.path.join(HERE, "..", "examples", "sample-handbook.pdf")

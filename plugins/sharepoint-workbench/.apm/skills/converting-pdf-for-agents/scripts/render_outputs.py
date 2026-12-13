@@ -6,7 +6,7 @@ Imported by convert_pdf.py (not run directly). Standard library only.
   agent-md : topic pages with YAML front matter (source, title, page range, summary, keywords, neighbours),
              one stable H1 per page, an index with descriptions and links, and chunks.jsonl for retrieval.
   html     : a small semantic HTML5 site (index.html + one page per topic + style.css) with a sidebar table of
-             contents, breadcrumbs, previous/next links, styled tables and print/dark-mode CSS.
+             contents, breadcrumbs, previous/next links, styled tables and print CSS.
 
 Every function is a pure function of its inputs: no clocks, no randomness, no network. Same PDF and topics file
 give byte-identical output.
@@ -61,7 +61,13 @@ def summarize(e, limit=280):
         if tab:
             return f"Table with columns: {', '.join(c for c in tab['rows'][0] if c)}."[:limit]
         items = [LISTISH.sub("", l["text"]) for l in e["seg"] if not l.get("synthetic") and LISTISH.match(l["text"])]
-        return ("; ".join(items[:3]) or e["title"])[:limit]
+        if items:
+            return "; ".join(items[:3])[:limit]
+        img = next((l for l in e["seg"] if l.get("image")), None)
+        if img:
+            cap = img.get("caption") or f"Figure on PDF page {img['page']}"
+            return cap[:limit]
+        return e["title"][:limit]
     out = ""
     for sent in re.split(r"(?<=[a-z)\"'][.!?])\s+(?=[A-Z])", text):
         if out and len(out) + len(sent) + 1 > limit:
@@ -234,7 +240,10 @@ def md_to_html(md):
 
     def close_lists(to=0):
         while len(stack) > to:
-            out.append(stack.pop()[1])
+            top = stack.pop()
+            if top[3]:
+                out.append("</li>")
+            out.append(top[2])
 
     while i < len(lines):
         ln = lines[i]
@@ -290,19 +299,32 @@ def md_to_html(md):
         if m:
             flush_para()
             indent, marker, text = len(m.group(1)), m.group(2), m.group(3)
+            kind_key = "ul" if marker == "-" else ("ol_a" if marker[0].isalpha() else "ol_1")
             while stack and stack[-1][0] > indent:
-                out.append(stack.pop()[1])
+                top = stack.pop()
+                if top[3]:
+                    out.append("</li>")
+                out.append(top[2])
+            if stack and stack[-1][0] == indent and stack[-1][1] != kind_key:
+                top = stack.pop()
+                if top[3]:
+                    out.append("</li>")
+                out.append(top[2])
             if not stack or stack[-1][0] < indent:
                 if marker == "-":
                     out.append("<ul>")
-                    stack.append((indent, "</ul>"))
+                    stack.append([indent, kind_key, "</ul>", False])
                 else:
                     kind = 'type="a" ' if marker[0].isalpha() else ""
                     number = ord(marker[0].lower()) - ord('a') + 1 if marker[0].isalpha() else int(marker[:-1])
                     start = f'start="{number}" ' if number != 1 else ""
                     out.append(f"<ol {kind}{start}>".replace(" >", ">"))
-                    stack.append((indent, "</ol>"))
-            out.append(f"<li>{inline(text)}</li>")
+                    stack.append([indent, kind_key, "</ol>", False])
+            elif stack[-1][3]:
+                out.append("</li>")
+                stack[-1][3] = False
+            out.append(f"<li>{inline(text)}")
+            stack[-1][3] = True
             i += 1
             continue
         close_lists()
@@ -456,10 +478,14 @@ def write_html_index(stage, entries, pages_list, title, pdf_name, n_pages, statu
     ai = ('<div class="callout warn">Some topic boundaries were proposed by AI and confirmed by a person.</div>'
           if any(e["source"] == "ai" for e in entries) else "")
     first = (f'<a class="btn" href="{pages_list[0]["file"]}">Start reading</a> ' if pages_list else "")
+    notes_html = ""
+    if notes:
+        items_html, _ = md_to_html("\n".join(f"- {x}" for x in notes))
+        notes_html = f"\n<h2>Not converted</h2>\n{items_html}"
     main = (f'<article>\n<h1>{_html.escape(title)}</h1>\n<p class="meta">{tags}</p>\n'
-            f'<p>Browse the topics below or <a href="{pdf_link(pdf_name, 1)}">open the original PDF</a>.</p>\n{ai}\n'
+            f'<p>Browse the topics below.</p>\n{ai}\n'
             f'<p>{first}<a class="btn sec" href="{quote(pdf_name)}">Open the original PDF</a></p>\n<h2>Topics</h2>\n'
-            f'<ul class="grid">{cards}</ul>\n</article>')
+            f'<ul class="grid">{cards}</ul>{notes_html}\n</article>')
     desc = pages_list[0]["summary"] if pages_list else title
     with open(os.path.join(stage, "index.html"), "w", encoding="utf-8") as f:
         f.write(_shell(title, "Contents", _sidebar(title, entries, "index.html"), main, pdf_name, desc))

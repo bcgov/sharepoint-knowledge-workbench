@@ -1,7 +1,7 @@
 ---
 trigger: always_on
 description: Standard PnP.PowerShell authentication pattern every .ps1 tenant-scripting tool in this repo must follow.
-globs: ["*.ps1"]
+globs: "*.ps1"
 ---
 
 ## Standard SharePoint (.ps1) authentication pattern

@@ -1,7 +1,6 @@
 ---
 description: Run compliance, coding conventions, and structural audits on all modified plugins and skills, and resolve errors before pushing to GitHub.
-globs:
-  - "plugins/**/*"
+globs: "plugins/**/*"
 ---
 
 # Pre-Push Audit & Verification Rule

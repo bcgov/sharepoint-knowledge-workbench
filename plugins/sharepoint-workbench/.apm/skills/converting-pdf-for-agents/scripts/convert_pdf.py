@@ -411,6 +411,8 @@ def mark_headings(lines):
     for l in lines:
         if not l.get("synthetic"):
             weight[l["size"]] += len(l["text"])
+    if not weight:
+        return 0
     body_size = weight.most_common(1)[0][0]
     keys = []
     for l in lines:
@@ -436,6 +438,8 @@ def mark_headings(lines):
         if (p and l["level"] and p["level"] == l["level"] and p["page"] == l["page"]
                 and p["size"] == l["size"] and 0 <= l["top"] - p["bottom"] < p["size"] * 0.9):
             p["text"] += " " + l["text"]
+            if "linked_text" in p:
+                p["linked_text"] = p["linked_text"] + " " + l.get("linked_text", l["text"])
             p["bottom"] = l["bottom"]
         else:
             merged.append(l)
@@ -681,36 +685,63 @@ def toc_to_md(lines, own_title, pdf_name):
 
 
 def merge_table_continuations(lines, warnings=None):
-    """Join a clearly split final cell, keeping uncertain page-break tables separate."""
+    """Merge multi-page tables across page breaks (split cells, repeated headers, or continuing rows)."""
     merged = []
     for line in lines:
         previous = merged[-1] if merged else None
         if previous and previous.get('table') and line.get('table'):
             prev_page = previous.get('source_pages', [previous['page']])[-1]
             left, right = previous.get('columns_last', []), line.get('columns_first', [])
-            same_columns = (len(left) == len(right) and len(left) >= 2 and
-                            all(a and b and abs(a[0]-b[0]) <= 2 and abs(a[1]-b[1]) <= 2 for a,b in zip(left,right)))
-            first_row, last_row = line['rows'][0], previous['rows'][-1]
-            nonempty = [i for i, cell in enumerate(first_row) if cell.strip()]
-            continuation = (len(first_row) == len(last_row) and len(nonempty) == 1 and nonempty[0] > 0 and
-                            nonempty[0] == len(first_row)-1 and bool(last_row[nonempty[0]].strip()) and
-                            not re.search(r'[.!?:;]\s*$', last_row[nonempty[0]]) and
-                            bool(re.match(r'^[a-z]', first_row[nonempty[0]].strip())))
-            adjacent_edges = (line['page'] == prev_page + 1 and previous['bottom'] >= .85*previous['h'] and
-                              line['top'] <= .15*line['h'] and same_columns)
-            if adjacent_edges and continuation:
-                copy = dict(previous)
-                copy['rows'] = [r[:] for r in previous['rows']]
-                col = nonempty[0]
-                copy['rows'][-1][col] = copy['rows'][-1][col].rstrip() + ' ' + first_row[col].lstrip()
-                copy['rows'].extend([r[:] for r in line['rows'][1:]])
-                copy['text'] = table_to_md(copy['rows'])
-                copy['source_pages'] = previous.get('source_pages', []) + [line['page']]
-                copy['bottom'], copy['h'], copy['columns_last'] = line['bottom'], line['h'], line['columns_last']
-                merged[-1] = copy
-                continue
-            if adjacent_edges and warnings is not None:
-                warnings.append(f"Possible table continuation across PDF pages {prev_page}–{line['page']} was left separate; review against the source.")
+            same_columns = (
+                (len(left) == len(right) and len(left) >= 2 and
+                 all(a and b and abs(a[0] - b[0]) <= 3 and abs(a[1] - b[1]) <= 3 for a, b in zip(left, right)))
+                or (not left and not right and len(previous['rows'][-1]) == len(line['rows'][0]))
+            )
+            adjacent_edges = (
+                line['page'] == prev_page + 1
+                and previous['bottom'] >= 0.72 * previous['h']
+                and line['top'] <= 0.28 * line['h']
+                and same_columns
+            )
+            if adjacent_edges:
+                first_row, last_row = line['rows'][0], previous['rows'][-1]
+                nonempty = [i for i, cell in enumerate(first_row) if cell.strip()]
+                split_cell = (
+                    len(first_row) == len(last_row) and len(nonempty) == 1
+                    and bool(last_row[nonempty[0]].strip())
+                    and not re.search(r'[.!?:;]\s*$', last_row[nonempty[0]])
+                    and bool(re.match(r'^[a-z]', first_row[nonempty[0]].strip()))
+                )
+                repeated_header = (
+                    len(first_row) == len(previous['rows'][0])
+                    and [norm(c) for c in first_row] == [norm(c) for c in previous['rows'][0]]
+                    and any(norm(c) for c in first_row)
+                    and len(line['rows']) >= 2
+                )
+                # Without a repeated header, only merge unheadered rows that look like data (e.g. contain digits)
+                # rather than a fresh text-only table header.
+                data_continuation = (
+                    len(first_row) == len(last_row)
+                    and any(re.search(r'\d', c) for c in first_row)
+                )
+                if split_cell or repeated_header or data_continuation:
+                    copy = dict(previous)
+                    copy['rows'] = [r[:] for r in previous['rows']]
+                    if split_cell:
+                        col = nonempty[0]
+                        copy['rows'][-1][col] = copy['rows'][-1][col].rstrip() + ' ' + first_row[col].lstrip()
+                        copy['rows'].extend([r[:] for r in line['rows'][1:]])
+                    elif repeated_header:
+                        copy['rows'].extend([r[:] for r in line['rows'][1:]])
+                    else:
+                        copy['rows'].extend([r[:] for r in line['rows']])
+                    copy['text'] = table_to_md(copy['rows'])
+                    copy['source_pages'] = previous.get('source_pages', []) + [line['page']]
+                    copy['bottom'], copy['h'], copy['columns_last'] = line['bottom'], line['h'], line['columns_last']
+                    merged[-1] = copy
+                    continue
+                if warnings is not None:
+                    warnings.append(f"Possible table continuation across PDF pages {prev_page}–{line['page']} was left separate; review against the source.")
         merged.append(line)
     return merged
 
@@ -753,16 +784,26 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
     for l in lines:
         t = l["text"]
         if l["page"] != cur_page:
-            old = re.search(r'([a-z]|\d{1,2})[.)]\s*$', cur['prefix'], re.I) if cur and cur['kind'] == 'item' else None
+            in_item = bool(cur and cur['kind'] == 'item' and not l.get('synthetic') and not l.get('level') and not l.get('toc_title'))
+            old = re.search(r'([a-z]|\d{1,2})[.)]\s*$', cur['prefix'], re.I) if in_item else None
             new = re.match(r'^([a-z]|\d{1,2})[.)]\s+', t, re.I)
-            consecutive = (old and new and abs(l.get('x0', 0) - (prev or {}).get('x0', 0)) <= 3 and
-                           ((old[1].isdigit() and new[1].isdigit() and int(new[1]) == int(old[1])+1) or
-                            (old[1].isalpha() and new[1].isalpha() and ord(new[1].lower()) == ord(old[1].lower())+1)))
-            flush()
+            ref_x = stack[-1] if stack else (prev or {}).get('x0', 0)
+            consecutive_num = (old and new and abs(l.get('x0', 0) - ref_x) <= 3 and
+                               ((old[1].isdigit() and new[1].isdigit() and int(new[1]) == int(old[1])+1) or
+                                (old[1].isalpha() and new[1].isalpha() and ord(new[1].lower()) == ord(old[1].lower())+1)))
+            is_bullet_cont = (in_item and cur['prefix'].lstrip().startswith('- ') and BULLET.match(t) and not new)
+            is_nested_cont = (in_item and BULLET.match(t) and stack and l.get('x0', 0) > stack[-1] + 2)
+            is_wrapped_cont = (in_item and not BULLET.match(t) and not IMAGE_LABEL.match(t) and
+                               (not re.search(r'[.!?]\s*$', ' '.join(cur['text'])) or
+                                (stack and l.get('x0', 0) > stack[-1] + 4)))
             cur_page = l["page"]
-            if consecutive:
+            if is_wrapped_cont:
+                pending_pages.append(cur_page)
+            elif consecutive_num or is_bullet_cont or is_nested_cont:
+                flush()
                 pending_pages.append(cur_page)
             else:
+                flush()
                 emit_pending()
                 blank()
                 out.extend([f"*Source: [PDF page {cur_page}]({pdf_ref(pdf_name, cur_page)})*", ""])
@@ -811,7 +852,7 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
             cur = {"kind": "item", "text": [text], "prefix": "   " * indent + marker + " "}
         else:
             gap = (l["top"] - prev["bottom"]) if prev and prev["page"] == l["page"] else 0
-            if cur and gap <= l["size"] * 0.9:
+            if cur and (gap <= l["size"] * 0.9 or (cur["kind"] == "item" and prev and prev["page"] != l["page"])):
                 add_text(cur["text"], l.get("linked_text", t))
             else:
                 flush()
@@ -850,10 +891,19 @@ def cmd_build(a):
         idx = next((i for i, l in enumerate(lines) if i >= lo and l["page"] == t["start_page"] and (
             not t["start_heading"] or norm(l["text"]).startswith(norm(t["start_heading"])[:40]))), None)
         if idx is None:
-            idx = next((i for i, l in enumerate(lines) if l["page"] >= t["start_page"]), len(lines))
+            idx = next((i for i, l in enumerate(lines) if i >= lo and l["page"] >= t["start_page"]), len(lines))
             if t["start_heading"]:
                 warnings.append(f"heading '{t['start_heading']}' not found on page {t['start_page']}; "
                                 "split at the page start")
+        elif not t["start_heading"] and idx > 0 and idx < len(lines):
+            # Keep a continuing list from the previous page with the previous topic when a heading follows on start_page.
+            prev_line = lines[idx - 1]
+            if (prev_line["page"] == t["start_page"] - 1 and BULLET.match(prev_line["text"])
+                    and BULLET.match(lines[idx]["text"])):
+                nxt_head = next((i for i in range(idx, len(lines))
+                                 if lines[i]["page"] == t["start_page"] and lines[i].get("level")), None)
+                if nxt_head is not None:
+                    idx = nxt_head
         starts.append(max(idx, starts[-1] if starts else 0))
     title = a.title or os.path.splitext(os.path.basename(a.pdf))[0]
     pdf_name = BAD_NAME_CHARS.sub("-", os.path.basename(a.pdf))
@@ -862,7 +912,7 @@ def cmd_build(a):
     shutil.rmtree(stage, ignore_errors=True)
     os.makedirs(stage)
     front = lines[:starts[0]]
-    if sum(chars_of(l) for l in front) > 200:
+    if sum(chars_of(l) for l in front) > 200 or any(l.get("image") for l in front):
         topics.insert(0, {"title": FRONT_TITLE, "level": 1, "start_page": front[0]["page"],
                           "start_heading": "", "source": "auto"})
         starts.insert(0, 0)
@@ -871,7 +921,7 @@ def cmd_build(a):
     for i, t in enumerate(topics):
         original_seg = lines[bounds[i]:bounds[i + 1]]
         seg = merge_table_continuations(original_seg, warnings)
-        pages = sorted({l["page"] for l in original_seg}) or [t["start_page"]]
+        pages = sorted({l["page"] for l in original_seg} | {p for l in seg for p in l.get("source_pages", [])}) or [t["start_page"]]
         entries.append({"title": t["title"], "level": t["level"], "source": t["source"] or "unspecified",
                         "start_page": pages[0], "end_page": pages[-1],
                         "chars": sum(chars_of(l) for l in original_seg),
@@ -993,7 +1043,10 @@ def cmd_build(a):
                "- Running headers, footers and bare page numbers were removed.", ""]
         val += ["## Pages that are only images", ""]
         if img_only:
-            val += ["The text inside screenshots is not read (no OCR was run); the pictures themselves are extracted. Image labels in the text layer are kept.", "",
+            img_note = ("Image extraction was switched off (--no-images); image-only pages were not extracted."
+                        if a.no_images else
+                        "The text inside screenshots is not read (no OCR was run); the pictures themselves are extracted.")
+            val += [f"{img_note} Image labels in the text layer are kept.", "",
                     "| PDF page | Image labels on the page |", "|---|---|"]
             val += [f"| {pdflink(p)} | {', '.join(labels.get(p, [])) or 'none'} |" for p in img_only]
         else:

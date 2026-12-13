@@ -1,6 +1,6 @@
 ---
 description: Hard gate preventing agents from deleting skill directories based on consolidation or absorption reasoning. Covers the specific failure mode where an agent incorrectly concludes a skill's function has been absorbed by another skill.
-globs: ["plugins/**/skills/**", "plugins/**/SKILL.md"]
+globs: "plugins/**/skills/**, plugins/**/SKILL.md"
 ---
 
 # Rule: Skill Deletion Guard — No Absorption Deletions

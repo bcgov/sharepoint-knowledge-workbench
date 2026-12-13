@@ -4,8 +4,7 @@ description: >
   full automation, a generated wave script, or manual/simpler handling --
   found during the Phase 9 exhaustive source audit as already-generic
   guidance with no project-specific content.
-globs:
-  - "plugins/sharepoint-migration-planning/**/*"
+globs: "plugins/sharepoint-migration-planning/**/*"
 ---
 
 # Rule: Deployment Decision Principles

@@ -3,8 +3,7 @@ description: >
   The wave-by-wave test -> deploy -> retest discipline this plugin automates
   is this repository's own TDD rule applied to infrastructure provisioning,
   not a separate convention invented for SharePoint deployment.
-globs:
-  - "plugins/sharepoint-migration-planning/**/*"
+globs: "plugins/sharepoint-migration-planning/**/*"
 ---
 
 # Rule: Test-Driven Wave Deployment
