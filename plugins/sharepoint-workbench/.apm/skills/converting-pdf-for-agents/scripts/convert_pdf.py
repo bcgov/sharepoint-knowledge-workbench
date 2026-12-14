@@ -3,8 +3,9 @@
 
 Modes:
   check                         read-only probe of the libraries and folders this script needs
-  plan  PDF --work DIR          extract, detect topics, write topics.xlsx (or .csv) + pages-digest.md
-  build PDF --topics FILE --out DIR --format agent-md|html [--title T]
+  ocr   PDF --out OUT.pdf       opt-in OCR for scanned or curve-only PDFs (preserves bookmarks)
+  plan  PDF --work DIR [--ocr]  extract, detect topics, write topics.xlsx (or .csv) + pages-digest.md
+  build PDF --topics FILE --out DIR --format agent-md|html [--title T] [--ocr]
                                 write the index, one page per topic, manifest.json, validation.json
                                 (--format is required: the user chooses it before any build)
 
@@ -1027,15 +1028,101 @@ def read_topics(path):
 def cmd_check(_a):
     import importlib.util
     res = {m: importlib.util.find_spec(m) is not None for m in ("pdfplumber", "pypdf", "openpyxl", "pdfminer", "PIL", "pypdfium2")}
-    for t in ("pdftotext", "tesseract"):
+    for t in ("pdftotext", "ocrmypdf", "pdftoppm", "tesseract"):
         res[t] = shutil.which(t) is not None
     res["cwd_writable"] = os.access(".", os.W_OK)
-    note = {"pdfplumber": "REQUIRED: PDF text and fonts", "pypdf": "optional: PDF bookmarks as topics",
+    note = {"pdfplumber": "REQUIRED: PDF text and fonts", "pypdf": "optional: PDF bookmarks and OCR PDF merge",
             "openpyxl": "optional: topics.xlsx (otherwise topics.csv)",
-            "PIL": "images: saving PNGs (installed with pdfplumber)", "pypdfium2": "images: rasterizing figures (installed with pdfplumber)", "tesseract": "optional: OCR, not used by default"}
+            "PIL": "images: saving PNGs (installed with pdfplumber)", "pypdfium2": "images: rasterizing figures (installed with pdfplumber)",
+            "ocrmypdf": "optional: primary opt-in OCR engine (--force-ocr)",
+            "pdftoppm": "optional: fallback OCR page renderer",
+            "tesseract": "optional: fallback opt-in OCR engine (not used by default)"}
     for k, v in res.items():
         print(f"{k:<14}{'OK' if v else 'missing':<8}{note.get(k, '')}")
     sys.exit(0 if res["pdfplumber"] else 1)
+
+
+def _copy_outline(src_pdf, writer):
+    """Copy nested PDF bookmarks/outline from src_pdf into pypdf PdfWriter."""
+    from pypdf import PdfReader
+    reader = PdfReader(src_pdf)
+    if not reader.outline or not writer.pages:
+        return False
+    max_p = len(writer.pages) - 1
+
+    def walk(items, parent=None):
+        last_item = None
+        added = False
+        for it in items:
+            if isinstance(it, list):
+                if walk(it, last_item if last_item is not None else parent):
+                    added = True
+            else:
+                try:
+                    title = str(it.title).strip()
+                    pidx = min(max(0, reader.get_destination_page_number(it)), max_p)
+                    if title:
+                        last_item = writer.add_outline_item(title, pidx, parent=parent)
+                        added = True
+                except Exception:  # noqa: BLE001
+                    pass
+        return added
+
+    return walk(reader.outline)
+
+
+def _ocr_tesseract_page(task):
+    """Run tesseract on one rendered PNG to produce a single-page searchable PDF."""
+    import subprocess
+    png_path, out_base, lang = task
+    subprocess.run(["tesseract", png_path, out_base, "-l", lang, "pdf"],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return out_base + ".pdf"
+
+
+def run_ocr(pdf_path, out_pdf, lang="eng"):
+    """Opt-in OCR for scanned or vector-outlined (curve-only) PDFs. Returns metadata dict."""
+    import glob
+    import subprocess
+    import tempfile
+    from concurrent.futures import ThreadPoolExecutor
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_pdf)), exist_ok=True)
+    if shutil.which("ocrmypdf"):
+        cmd = ["ocrmypdf", "--force-ocr", "--oversample", "400", "-l", lang, pdf_path, out_pdf]
+        subprocess.run(cmd, check=True)
+        return {"input": pdf_path, "output": out_pdf, "engine": "ocrmypdf", "outline_preserved": bool(read_outline(out_pdf))}
+
+    if not shutil.which("pdftoppm") or not shutil.which("tesseract"):
+        sys.exit("ERROR: OCR requires either 'ocrmypdf' or both 'pdftoppm' and 'tesseract' on PATH.")
+    try:
+        from pypdf import PdfWriter
+    except ImportError:
+        sys.exit("ERROR: fallback OCR requires 'pypdf' to merge single-page OCR PDFs.")
+
+    with tempfile.TemporaryDirectory(prefix="cpfa-ocr-") as tmp:
+        prefix = os.path.join(tmp, "page")
+        subprocess.run(["pdftoppm", "-png", "-r", "300", pdf_path, prefix], check=True)
+        pngs = sorted(glob.glob(os.path.join(tmp, "page-*.png")))
+        if not pngs:
+            sys.exit(f"ERROR: pdftoppm produced no pages for {pdf_path}")
+        tasks = [(png, os.path.join(tmp, f"ocr-{i:05d}"), lang) for i, png in enumerate(pngs, 1)]
+        workers = min(len(tasks), os.cpu_count() or 1)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            page_pdfs = list(pool.map(_ocr_tesseract_page, tasks))
+        writer = PdfWriter()
+        for p in page_pdfs:
+            writer.append(p, import_outline=False)
+        outline_preserved = _copy_outline(pdf_path, writer)
+        with open(out_pdf, "wb") as fh:
+            writer.write(fh)
+        return {"input": pdf_path, "output": out_pdf, "engine": "pdftoppm+tesseract",
+                "pages": len(page_pdfs), "outline_preserved": outline_preserved}
+
+
+def cmd_ocr(a):
+    rep = run_ocr(a.pdf, a.out, lang=a.lang)
+    print(json.dumps(rep, indent=2))
 
 
 def topic_quality(rows, lines, page_count):
@@ -1069,14 +1156,21 @@ def topic_quality(rows, lines, page_count):
 
 
 def cmd_plan(a):
-    lines, n, page_chars, page_images, _link_stats = extract_lines(a.pdf)
+    os.makedirs(a.work, exist_ok=True)
+    src_pdf = a.pdf
+    ocr_pdf = None
+    if getattr(a, "ocr", False):
+        stem = BAD_NAME_CHARS.sub("-", os.path.splitext(os.path.basename(a.pdf))[0])
+        ocr_pdf = os.path.join(a.work, f"{stem}-ocr.pdf")
+        run_ocr(a.pdf, ocr_pdf, lang=getattr(a, "ocr_lang", "eng"))
+        src_pdf = ocr_pdf
+    lines, n, page_chars, page_images, _link_stats = extract_lines(src_pdf)
     lines = strip_furniture(lines, n)
     body = mark_headings(lines)
     scanned = no_text_pages(lines, n)
-    os.makedirs(a.work, exist_ok=True)
     title = a.title or os.path.splitext(os.path.basename(a.pdf))[0]
     rows, source = [], "none"
-    outline = read_outline(a.pdf)
+    outline = read_outline(src_pdf)
     if len([o for o in outline if o[2] == 1]) >= 2:
         source = "outline"
         rows = [{"title": t, "level": lv, "start_page": pg, "start_heading": t, "source": "outline"}
@@ -1106,14 +1200,27 @@ def cmd_plan(a):
             hl = [l["text"] for l in pl if l["level"]]
             f.write(f"## Page {p}\nDetected headings: {hl or 'none'}\n\n"
                     f"{' '.join(l['text'] for l in pl)[:per]}\n\n")
-    summary = {"pdf": a.pdf, "pages": n, "title": title, "structure": "strong" if structured else "weak",
+    all_no_text = bool(n) and len(scanned) == n
+    summary = {"pdf": src_pdf, "pages": n, "title": title, "structure": "strong" if structured else "weak",
                "topic_source": source, "topics_found": len(rows), "topics_file": tpath,
                "digest": digest, "quality_flags": quality_flags, "pages_without_text": scanned,
                "image_only_pages": image_only_pages(lines, page_images, n)}
-    summary["next"] = (
-        "Show the topic list to the user for confirmation, then run build." if structured else
-        "Structure needs review: inspect the proposed topics and pages-digest.md, compare the printed contents "
-        "when present, revise topics as needed, and obtain the user's confirmation before building.")
+    if ocr_pdf:
+        summary["ocr_pdf"] = ocr_pdf
+    if all_no_text and not ocr_pdf:
+        stem = BAD_NAME_CHARS.sub("-", os.path.splitext(os.path.basename(a.pdf))[0])
+        suggested_out = os.path.join(a.work, f"{stem}-ocr.pdf")
+        summary["ocr_suggested"] = True
+        summary["next"] = (
+            f"No selectable text layer found on any page (scanned or curve-outlined PDF). "
+            f"Run opt-in OCR: convert_pdf.py ocr \"{a.pdf}\" --out \"{suggested_out}\" "
+            f"(or re-run plan with --ocr), then confirm topics from pages-digest.md or preserved bookmarks."
+        )
+    else:
+        summary["next"] = (
+            "Show the topic list to the user for confirmation, then run build." if structured else
+            "Structure needs review: inspect the proposed topics and pages-digest.md, compare the printed contents "
+            "when present, revise topics as needed, and obtain the user's confirmation before building.")
     with open(os.path.join(a.work, "plan.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
     print(json.dumps(summary, indent=2))
@@ -1417,6 +1524,11 @@ def resolve_internal_links(entries, pages_list, pdf_name):
 
 
 def cmd_build(a):
+    if getattr(a, "ocr", False):
+        stem = BAD_NAME_CHARS.sub("-", os.path.splitext(os.path.basename(a.pdf))[0])
+        ocr_pdf = os.path.join(a.out, f"{stem}-ocr.pdf")
+        run_ocr(a.pdf, ocr_pdf, lang=getattr(a, "ocr_lang", "eng"))
+        a.pdf = ocr_pdf
     lines, n, page_chars, page_images, link_stats = extract_lines(a.pdf)
     lines = strip_furniture(lines, n)
     mark_headings(lines)
@@ -2054,11 +2166,18 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check").set_defaults(fn=cmd_check)
+    o = sub.add_parser("ocr", help="opt-in OCR for scanned or vector-outlined (curve-only) PDFs")
+    o.add_argument("pdf")
+    o.add_argument("--out", required=True, help="output searchable PDF path (e.g. <work>/<stem>-ocr.pdf)")
+    o.add_argument("--lang", default="eng", help="OCR language (default eng)")
+    o.set_defaults(fn=cmd_ocr)
     p = sub.add_parser("plan")
     p.add_argument("pdf")
     p.add_argument("--work", required=True)
     p.add_argument("--title")
     p.add_argument("--max-topics", type=int, default=40, help="finest topic level is used only if it gives at most this many topics")
+    p.add_argument("--ocr", action="store_true", help="opt-in: run OCR into <work>/<stem>-ocr.pdf before planning")
+    p.add_argument("--ocr-lang", default="eng", help="OCR language when --ocr is set (default eng)")
     p.set_defaults(fn=cmd_plan)
     b = sub.add_parser("build")
     b.add_argument("pdf")
@@ -2068,6 +2187,8 @@ def main():
     b.add_argument("--format", required=True, choices=["agent-md", "html", "markdown-basic"],
                    help="agent-md = agent-optimized Markdown; html = formatted HTML site; "
                         "markdown-basic = legacy linked Markdown pages without front matter (kept for compatibility)")
+    b.add_argument("--ocr", action="store_true", help="opt-in: run OCR into <out>/<stem>-ocr.pdf before building")
+    b.add_argument("--ocr-lang", default="eng", help="OCR language when --ocr is set (default eng)")
     b.add_argument("--no-images", action="store_true", help="do not extract images (pages with images then get a 'not extracted' marker)")
     b.add_argument("--min-image-px", type=int, default=64, help="skip images smaller than this many source pixels on either side (default 64); also skips anything under 24 pt on the page")
     b.add_argument("--image-dpi", type=int, default=150, help="resolution for rasterized regions: vector figures and undecodable images (default 150)")
