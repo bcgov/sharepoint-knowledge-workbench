@@ -40,7 +40,7 @@ pwsh -File scripts/Publish-PdfHtmlSite.ps1 -SiteRoot <job>/sp -ConfigPath <path-
 python scripts/convert_pdf.py verify <job>/sp --online <job>/sp/online.json
 ```
 
-## Workflow (Hybrid: Deterministic + Agent Review + Browser Check)
+## Workflow
 
 1. **Choose format & inputs**: confirm `agent-md` or `html`, source PDF(s), and destination. For SharePoint, confirm the resolved target site URL, existing PDF path, destination folder and branding as a single focused interview; see [sharepoint-publishing.md](references/sharepoint-publishing.md). Reuse supplied answers and consult any caller-provided destination map.
 2. **Check & Plan**: run `convert_pdf.py check`, then `plan`. If `pages_without_text` covers 100% of pages (scanned or curve-only PDF), run opt-in `convert_pdf.py ocr` (or `plan --ocr`); OCR text has uniform invisible font sizes, so `plan` relies on preserved bookmarks or AI-proposed topics from `pages-digest.md` (running headers like Chrome Print-to-PDF dates/titles are stripped by the edge-furniture filter). Inspect `quality_flags`, topics and `pages-digest.md`; compare with the printed contents when present. Flags are review signals, not proof a bookmark is wrong. For weak structure, revise or propose topics per [conversion-rules.md](references/conversion-rules.md).
@@ -74,3 +74,4 @@ python scripts/convert_pdf.py verify <job>/sp --online <job>/sp/online.json
 - [docx-conversion.md](references/docx-conversion.md): `.docx` heading mapping, numbered/bulleted lists, tables, images, and `requirements.txt` dependencies.
 - [output-formats-and-design.md](references/output-formats-and-design.md): `agent-md` / `html` layouts, B.C. Design System v5.1.0 tokens, WCAG 2.1 AA, link check rules.
 - [sharepoint-publishing.md](references/sharepoint-publishing.md): `SitePages` / `SiteAssets` split, shared `--design-system` CSS, `Publish-PdfHtmlSite.ps1`, fallback mode.
+- [copilot-studio-html-agents.md](references/copilot-studio-html-agents.md): Copilot Studio `SharePointSearchSource` setup, HTML chrome exclusion, Teams B.C. Design System Markdown template, and `OnError.mcs.yml`.
