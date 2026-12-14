@@ -20,7 +20,7 @@
 | `level` | 1 for a top topic, 2 for a sub-topic. Controls index indentation and sub-heading depth. |
 | `start_page` | First page of the topic. Required. A topic ends where the next one starts. |
 | `start_heading` | Optional heading text. When set, the split happens at that line, not the page start. Leave blank for AI-proposed topics. |
-| `source` | `outline`, `font`, `ai` or `manual`. `ai` adds a notice to the index page. |
+| `source` | `outline`, `font`, `docx`, `ai` or `manual`. `ai` adds a notice to the index page. |
 | `notes` | Free text, ignored. |
 
 Rows are sorted by `start_page`. Text before the first topic becomes a `Front matter` page when it is longer than about 200 characters.
@@ -37,7 +37,7 @@ Use `pages-digest.md` (page numbers, detected headings, opening text of each pag
 
 ## How structure is detected
 
-1. PDF bookmarks, when two or more top-level entries exist (uses pypdf).
+1. PDF bookmarks (`read_outline`), when two or more top-level entries exist (uses `pypdf`). For Word (`.docx`) documents, built-in `Heading 1`/`Heading 2` styles populate `topics.xlsx` (`topic_source: "docx-headings"`); see [docx-conversion.md](docx-conversion.md).
 2. Otherwise heading font sizes: the most common size is body text; lines at least 12 percent larger, or short bold lines, are headings; up to three sizes become levels 1 to 3. Sections (levels 1 and 2) become topics when that gives between 2 and 40 topics (change with `plan --max-topics N`); otherwise only level 1 headings do.
 3. Otherwise `weak`: the agent proposes topics.
 
@@ -75,7 +75,7 @@ Summary rule (deterministic): the first one to three sentences of the topic's ow
 
 Formatting rules applied to the text: wrapped lines are joined into paragraphs and list items; list nesting follows the indent on the page (numbered steps, bullets, lettered items); `Image N` labels stay as their own italic lines; a Contents page becomes an indented list with dot leaders turned into `(p. N)`; ruled tables become pipe tables (Markdown) or `<table>` (HTML).
 
-Page links use `file.pdf#page=N`, which opens the right page in most browsers and PDF viewers (some viewers ignore the page number). Keep the PDF in the same folder as the pages or the links break.
+Page links use `file.pdf#page=N` for PDFs (which opens the right page in most browsers and PDF viewers; some viewers ignore the page number) and plain `file.docx` (no `#page=N` fragment) for Word documents. Keep the source document in the same folder as the pages (unless `--no-pdf-copy` or SharePoint `--pdf-path` handles it) or links break.
 
 File names are lower-case, ASCII, and free of characters SharePoint rejects (`# % * : < > ? / \ | " ~ & { }`).
 

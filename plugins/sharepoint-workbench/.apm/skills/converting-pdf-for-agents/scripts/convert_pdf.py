@@ -28,6 +28,7 @@ from urllib.parse import quote, unquote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_links  # noqa: E402
+import docx_extract  # noqa: E402
 import render_outputs  # noqa: E402  (sibling module: agent-md and html writers)
 
 TOPIC_COLS = ["topic_no", "title", "level", "start_page", "start_heading", "source", "notes"]
@@ -56,14 +57,22 @@ def unique_dir(path):
     return f"{path}-{n}"
 
 
+def _is_docx(path):
+    """Return True when the source path or filename is a Word (.docx) document."""
+    return str(path).lower().endswith(".docx")
+
+
 def pdf_ref(pdf_name, page):
-    """Relative link to a page of the copied PDF (works in browsers and most viewers)."""
-    return f"{quote(pdf_name)}#page={page}"
+    """Relative link to a page of the copied PDF, or plain relative file link for .docx."""
+    return quote(pdf_name) if _is_docx(pdf_name) else f"{quote(pdf_name)}#page={page}"
 
 
 def pages_md(pdf_name, start, end):
-    """Markdown link to the first page of a range, labelled with the whole range."""
-    label = f"p. {start}" if start == end else f"pp. {start}-{end}"
+    """Markdown link to the first page/section of a range, labelled with the whole range."""
+    if _is_docx(pdf_name):
+        label = f"s. {start}" if start == end else f"ss. {start}-{end}"
+    else:
+        label = f"p. {start}" if start == end else f"pp. {start}-{end}"
     return f"[{label}]({pdf_ref(pdf_name, start)})"
 
 
@@ -1028,10 +1037,12 @@ def read_topics(path):
 def cmd_check(_a):
     import importlib.util
     res = {m: importlib.util.find_spec(m) is not None for m in ("pdfplumber", "pypdf", "openpyxl", "pdfminer", "PIL", "pypdfium2")}
+    res["python-docx"] = importlib.util.find_spec("docx") is not None
     for t in ("pdftotext", "ocrmypdf", "pdftoppm", "tesseract"):
         res[t] = shutil.which(t) is not None
     res["cwd_writable"] = os.access(".", os.W_OK)
-    note = {"pdfplumber": "REQUIRED: PDF text and fonts", "pypdf": "optional: PDF bookmarks and OCR PDF merge",
+    note = {"pdfplumber": "REQUIRED for PDF: PDF text and fonts", "pypdf": "optional: PDF bookmarks and OCR PDF merge",
+            "python-docx": "REQUIRED for Word (.docx): native paragraph, list, table, image and heading extraction",
             "openpyxl": "optional: topics.xlsx (otherwise topics.csv)",
             "PIL": "images: saving PNGs (installed with pdfplumber)", "pypdfium2": "images: rasterizing figures (installed with pdfplumber)",
             "ocrmypdf": "optional: primary opt-in OCR engine (--force-ocr)",
@@ -1039,7 +1050,7 @@ def cmd_check(_a):
             "tesseract": "optional: fallback opt-in OCR engine (not used by default)"}
     for k, v in res.items():
         print(f"{k:<14}{'OK' if v else 'missing':<8}{note.get(k, '')}")
-    sys.exit(0 if res["pdfplumber"] else 1)
+    sys.exit(0 if (res["pdfplumber"] or res["python-docx"]) else 1)
 
 
 def _copy_outline(src_pdf, writer):
@@ -1157,6 +1168,9 @@ def topic_quality(rows, lines, page_count):
 
 def cmd_plan(a):
     os.makedirs(a.work, exist_ok=True)
+    is_docx = _is_docx(a.pdf)
+    if is_docx and getattr(a, "ocr", False):
+        sys.exit("ERROR: --ocr is only supported for PDF files, not .docx")
     src_pdf = a.pdf
     ocr_pdf = None
     if getattr(a, "ocr", False):
@@ -1164,26 +1178,41 @@ def cmd_plan(a):
         ocr_pdf = os.path.join(a.work, f"{stem}-ocr.pdf")
         run_ocr(a.pdf, ocr_pdf, lang=getattr(a, "ocr_lang", "eng"))
         src_pdf = ocr_pdf
-    lines, n, page_chars, page_images, _link_stats = extract_lines(src_pdf)
-    lines = strip_furniture(lines, n)
-    body = mark_headings(lines)
-    scanned = no_text_pages(lines, n)
+    if is_docx:
+        lines, n, page_chars, page_images, _link_stats, _doc_imgs, _doc_istats = docx_extract.extract_docx(
+            a.pdf, table_to_md, include_images=False)
+        body = 11.0
+        scanned = []
+    else:
+        lines, n, page_chars, page_images, _link_stats = extract_lines(src_pdf)
+        lines = strip_furniture(lines, n)
+        body = mark_headings(lines)
+        scanned = no_text_pages(lines, n)
     title = a.title or os.path.splitext(os.path.basename(a.pdf))[0]
     rows, source = [], "none"
-    outline = read_outline(src_pdf)
-    if len([o for o in outline if o[2] == 1]) >= 2:
-        source = "outline"
-        rows = [{"title": t, "level": lv, "start_page": pg, "start_heading": t, "source": "outline"}
-                for t, pg, lv in outline]
+    if is_docx:
+        outline = docx_extract.docx_outline(a.pdf)
+        h1_only = [o for o in outline if o[2] == 1]
+        sel = outline if len(outline) <= a.max_topics or len(h1_only) < 2 else h1_only
+        if sel:
+            source = "docx-headings"
+            rows = [{"title": t, "level": lv, "start_page": pg, "start_heading": t, "source": "docx"}
+                    for t, pg, lv in sel]
     else:
-        heads = [l for l in lines if l["level"]]
-        for maxlv in (2, 1):
-            sel = [l for l in heads if l["level"] <= maxlv]
-            if 2 <= len(sel) <= a.max_topics:
-                source = "font"
-                rows = [{"title": l["text"], "level": l["level"], "start_page": l["page"],
-                         "start_heading": l["text"], "source": "font"} for l in sel]
-                break
+        outline = read_outline(src_pdf)
+        if len([o for o in outline if o[2] == 1]) >= 2:
+            source = "outline"
+            rows = [{"title": t, "level": lv, "start_page": pg, "start_heading": t, "source": "outline"}
+                    for t, pg, lv in outline]
+        else:
+            heads = [l for l in lines if l["level"]]
+            for maxlv in (2, 1):
+                sel = [l for l in heads if l["level"] <= maxlv]
+                if 2 <= len(sel) <= a.max_topics:
+                    source = "font"
+                    rows = [{"title": l["text"], "level": l["level"], "start_page": l["page"],
+                             "start_heading": l["text"], "source": "font"} for l in sel]
+                    break
     rows.sort(key=lambda r: r["start_page"])
     for i, r in enumerate(rows, 1):
         r["topic_no"] = i
@@ -1192,16 +1221,19 @@ def cmd_plan(a):
     tpath = write_topics(os.path.join(a.work, "topics"), rows)
     digest = os.path.join(a.work, "pages-digest.md")
     with open(digest, "w", encoding="utf-8") as f:
-        f.write(f"# Page digest: {title}\n\nPages: {n}. Body font size: {body}. "
-                f"Pages with no text: {scanned or 'none'}.\n\n")
+        unit_lbl = "Sections" if is_docx else "Pages"
+        f.write(f"# Page digest: {title}\n\n{unit_lbl}: {n}. Body font size: {body}. "
+                f"{unit_lbl} with no text: {scanned or 'none'}.\n\n")
         per = 700 if n <= 40 else 350
         for p in range(1, n + 1):
             pl = [l for l in lines if l["page"] == p]
             hl = [l["text"] for l in pl if l["level"]]
-            f.write(f"## Page {p}\nDetected headings: {hl or 'none'}\n\n"
+            sec_hdr = "Section" if is_docx else "Page"
+            f.write(f"## {sec_hdr} {p}\nDetected headings: {hl or 'none'}\n\n"
                     f"{' '.join(l['text'] for l in pl)[:per]}\n\n")
     all_no_text = bool(n) and len(scanned) == n
-    summary = {"pdf": src_pdf, "pages": n, "title": title, "structure": "strong" if structured else "weak",
+    summary = {"pdf": src_pdf, "source_kind": "docx" if is_docx else "pdf", "pages": n, "title": title,
+               "structure": "strong" if structured else "weak",
                "topic_source": source, "topics_found": len(rows), "topics_file": tpath,
                "digest": digest, "quality_flags": quality_flags, "pages_without_text": scanned,
                "image_only_pages": image_only_pages(lines, page_images, n)}
@@ -1245,7 +1277,8 @@ def toc_to_md(lines, own_title, pdf_name):
     for l in lines:
         if l["page"] != cur_page:
             cur_page = l["page"]
-            out.extend(["", f"*Source: [PDF page {cur_page}]({pdf_ref(pdf_name, cur_page)})*", ""])
+            if not _is_docx(pdf_name):
+                out.extend(["", f"*Source: [PDF page {cur_page}]({pdf_ref(pdf_name, cur_page)})*", ""])
         if l.get("synthetic"):
             out.extend(["", l["text"], ""])
             continue
@@ -1396,12 +1429,14 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
         else:
             parts.append(t)
 
+    is_docx_src = _is_docx(pdf_name)
     cur_page = lines[0]["page"] if lines else None
     pending_pages = []
     def emit_pending():
         for page in pending_pages:
-            blank()
-            out.extend([f"*Source: [PDF page {page}]({pdf_ref(pdf_name, page)})*", ""])
+            if not is_docx_src:
+                blank()
+                out.extend([f"*Source: [PDF page {page}]({pdf_ref(pdf_name, page)})*", ""])
         pending_pages.clear()
     last_h = 1                                    # level of the previous heading; the topic title is the H1
     for l in lines:
@@ -1429,8 +1464,9 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
             else:
                 flush()
                 emit_pending()
-                blank()
-                out.extend([f"*Source: [PDF page {cur_page}]({pdf_ref(pdf_name, cur_page)})*", ""])
+                if not is_docx_src:
+                    blank()
+                    out.extend([f"*Source: [PDF page {cur_page}]({pdf_ref(pdf_name, cur_page)})*", ""])
                 prev, stack = None, []
         elif pending_pages and not _is_bullet_line(l, cur, stack, prev):
             gap = l['top'] - prev['bottom'] if prev and prev['page'] == l['page'] else 0
@@ -1450,7 +1486,8 @@ def body_to_md(lines, own_title, topic_level, pdf_name):
             blank()
             out.extend([t if l.get("synthetic") else f"*{t}*", ""])
             for page in l.get('source_pages', []):
-                out.extend([f"*Source: [PDF page {page}]({pdf_ref(pdf_name, page)})*", ""])
+                if not is_docx_src:
+                    out.extend([f"*Source: [PDF page {page}]({pdf_ref(pdf_name, page)})*", ""])
                 cur_page = page
             prev, stack = None, []
             continue
@@ -1524,17 +1561,26 @@ def resolve_internal_links(entries, pages_list, pdf_name):
 
 
 def cmd_build(a):
+    is_docx = _is_docx(a.pdf)
+    if is_docx and getattr(a, "ocr", False):
+        sys.exit("ERROR: --ocr is only supported for PDF files, not .docx")
     if getattr(a, "ocr", False):
         stem = BAD_NAME_CHARS.sub("-", os.path.splitext(os.path.basename(a.pdf))[0])
         ocr_pdf = os.path.join(a.out, f"{stem}-ocr.pdf")
         run_ocr(a.pdf, ocr_pdf, lang=getattr(a, "ocr_lang", "eng"))
         a.pdf = ocr_pdf
-    lines, n, page_chars, page_images, link_stats = extract_lines(a.pdf)
-    lines = strip_furniture(lines, n)
-    mark_headings(lines)
-    img_only = image_only_pages(lines, page_images, n)
-    images, img_stats, img_failed = ([], Counter(), {}) if a.no_images else extract_images(
-        a.pdf, n, a.min_image_px, a.image_dpi, a.vector_figures)
+    if is_docx:
+        lines, n, page_chars, page_images, link_stats, doc_images, doc_img_stats = docx_extract.extract_docx(
+            a.pdf, table_to_md, include_images=not a.no_images, min_image_px=a.min_image_px)
+        img_only = image_only_pages(lines, page_images, n)
+        images, img_stats, img_failed = ([], Counter(), {}) if a.no_images else (doc_images, doc_img_stats, {})
+    else:
+        lines, n, page_chars, page_images, link_stats = extract_lines(a.pdf)
+        lines = strip_furniture(lines, n)
+        mark_headings(lines)
+        img_only = image_only_pages(lines, page_images, n)
+        images, img_stats, img_failed = ([], Counter(), {}) if a.no_images else extract_images(
+            a.pdf, n, a.min_image_px, a.image_dpi, a.vector_figures)
     attach_images(lines, images)
     missing = dict(page_images) if a.no_images else img_failed
     lines = add_image_markers(lines, missing)
@@ -1700,20 +1746,23 @@ def cmd_build(a):
                 labels.setdefault(l["page"], []).append(l["text"])
         img_pages = [p for p, k in sorted(page_images.items()) if k]
         mixed = [p for p in img_pages if p not in img_only]
+        src_noun = "Sections" if is_docx else "PDF pages"
+        src_col = "Section" if is_docx else "PDF page"
         pdflink = lambda p: f"[{p}]({pdf_ref(pdf_name, p)})"
         val = [f"# Validation: {title}", "", "## Summary", "",
                f"- Result: **{status}**",
-               f"- PDF pages: {n}; topic pages: {len(pages_list)}; group headings: {len(entries) - len(pages_list)}",
-               f"- Characters read from the PDF: {total_in}; written to the pages: {total_out}"
+               f"- {src_noun}: {n}; topic pages: {len(pages_list)}; group headings: {len(entries) - len(pages_list)}",
+               f"- Characters read from the source: {total_in}; written to the pages: {total_out}"
                f" ({(100.0 * total_out / total_in) if total_in else 0:.2f}%)",
-               "- Running headers, footers and bare page numbers were removed.", ""]
+               ("- Word document sections and styles preserved." if is_docx
+                else "- Running headers, footers and bare page numbers were removed."), ""]
         val += ["## Pages that are only images", ""]
         if img_only:
             img_note = ("Image extraction was switched off (--no-images); image-only pages were not extracted."
                         if a.no_images else
                         "The text inside screenshots is not read (no OCR was run); the pictures themselves are extracted.")
             val += [f"{img_note} Image labels in the text layer are kept.", "",
-                    "| PDF page | Image labels on the page |", "|---|---|"]
+                    f"| {src_col} | Image labels on the page |", "|---|---|"]
             val += [f"| {pdflink(p)} | {', '.join(labels.get(p, [])) or 'none'} |" for p in img_only]
         else:
             val += ["None."]
@@ -1724,7 +1773,7 @@ def cmd_build(a):
         elif image_index:
             val += [f"{len(image_index)} images placed in the pages, {len(image_files)} unique files in `images/` "
                     "(identical pictures share one file). Text inside pictures is not read (no OCR).", "",
-                    "| PDF page | File | Kind | Size (px) | Caption |", "|---|---|---|---|---|"]
+                    f"| {src_col} | File | Kind | Size (px) | Caption |", "|---|---|---|---|---|"]
             val += [f"| {pdflink(r['page'])} | `{r['file']}` | {r['kind']} | {r['width']}x{r['height']} | {r['caption'] or 'none'} |"
                     for r in image_index]
             val += [""]
@@ -1737,7 +1786,7 @@ def cmd_build(a):
         val += ["## Pages where reading order should be checked", ""]
         if mixed:
             val += ["Text and images share these pages. Text follows top-to-bottom order around the images.", "",
-                    "| PDF page | Images |", "|---|---|"]
+                    f"| {src_col} | Images |", "|---|---|"]
             val += [f"| {pdflink(p)} | {page_images[p]} |" for p in mixed]
         else:
             val += ["None."]
@@ -1756,9 +1805,10 @@ def cmd_build(a):
             with open(os.path.join(stage, "validation.md"), "w", encoding="utf-8") as f:
                 f.write(val_md)
         idx = [f"# {title}", "",
-               f"> Converted from [{os.path.basename(a.pdf)}]({pdf_ref(pdf_name, 1)}) · {n} pages · "
+               f"> Converted from [{os.path.basename(a.pdf)}]({pdf_ref(pdf_name, 1)}) · {n} {'sections' if is_docx else 'pages'} · "
                f"{len(pages_list)} topic pages · Conversion check: {status} (see [validation.md](validation.md))", "",
-               "Each page links back to the PDF page it came from. Page text is copied from the PDF unchanged.", ""]
+               ("Each page links back to the original document. Content is copied from the Word document unchanged."
+                if is_docx else "Each page links back to the PDF page it came from. Page text is copied from the PDF unchanged."), ""]
         if any(e["source"] == "ai" for e in entries):
             idx += ["> Some topic boundaries were proposed by AI and confirmed by a person.", ""]
         idx += ["## Topics", ""]
@@ -1799,7 +1849,8 @@ def cmd_build(a):
         shutil.copy(a.topics, os.path.join(stage, "topics" + os.path.splitext(a.topics)[1]))
         topic_files = {e["file"] for e in pages_list}
         kinds = {"index.md": "index", "index.html": "index", "validation.md": "report", "validation.html": "report",
-                 "validation.json": "report", "style.css": "stylesheet", "chunks.jsonl": "chunks", pdf_name: "source-pdf"}
+                 "validation.json": "report", "style.css": "stylesheet", "chunks.jsonl": "chunks",
+                 pdf_name: "source-docx" if is_docx else "source-pdf"}
         others = [{"file": f, "kind": kinds.get(f, "other")} for f in sorted(os.listdir(stage))
                   if f not in topic_files and f != "manifest.json" and f != "images"]
         seen_img = set()
@@ -1876,7 +1927,7 @@ def cmd_publish(a):
     if val.get("status") != "PASS":
         sys.exit("ERROR: the build did not PASS; fix it before publishing")
     n_pages = val.get("pages")
-    pdf_name = next((e["file"] for e in manifest["files"] if e.get("kind") == "source-pdf"), None) \
+    pdf_name = next((e["file"] for e in manifest["files"] if e.get("kind") in ("source-pdf", "source-docx")), None) \
         or BAD_NAME_CHARS.sub("-", manifest["source"])
     posix = lambda x: x.replace("\\", "/").strip("/")
     if a.pdf_path.lower().startswith("http"):           # a full URL was given: keep the path after the site
