@@ -474,6 +474,48 @@ def main():
                   convert_pdf._normalize_pua("\uf0b7 First \uf0fc Done \uf0d8 Next") == "• First ✓ Done → Next")
             meta_sum = render_outputs.summarize({"title": "Changes", "seg": [{"table": True, "synthetic": True, "rows": [["[Chapter](m.pdf#page=1)", "Summary"]]}]})
             check("summary: table-column summary strips Markdown links for <meta>", meta_sum == "Table with columns: Chapter, Summary.")
+            # Opt-in OCR & 100% no-text-layer guidance
+            import shutil
+            from unittest import mock
+            from PIL import Image, ImageDraw, ImageFont
+            from pypdf import PdfWriter
+            curve_pdf = os.path.join(work, "curve-only.pdf")
+            im1, im2 = Image.new("RGB", (1200, 400), "white"), Image.new("RGB", (1200, 400), "white")
+            try:
+                fnt = ImageFont.load_default(size=32)
+            except TypeError:
+                fnt = ImageFont.load_default()
+            ImageDraw.Draw(im1).text((40, 120), "CHAPTER ONE POLICY OVERVIEW AND GUIDELINES FOR EMPLOYEES", fill="black", font=fnt)
+            ImageDraw.Draw(im2).text((40, 120), "CHAPTER TWO RULES PROCEDURES AND STANDARDS FOR STAFF", fill="black", font=fnt)
+            raw_img_pdf = os.path.join(work, "raw-img.pdf")
+            im1.save(raw_img_pdf, save_all=True, append_images=[im2], resolution=150.0)
+            w_curve = PdfWriter()
+            w_curve.append(raw_img_pdf)
+            w_curve.add_outline_item("Chapter 1", 0)
+            w_curve.add_outline_item("Chapter 2", 1)
+            with open(curve_pdf, "wb") as fh:
+                w_curve.write(fh)
+            rc, so, se = run("plan", curve_pdf, "--work", os.path.join(work, "work-curve"))
+            curve_plan = json.loads(so)
+            check("plan: 100% no-text PDF suggests opt-in OCR without auto-running it",
+                  rc == 0 and curve_plan["pages_without_text"] == [1, 2]
+                  and curve_plan.get("ocr_suggested") is True and "ocr" in curve_plan.get("next", "").lower())
+            seen_cmds = []
+            with mock.patch.object(convert_pdf.shutil, "which", side_effect=lambda x: "/usr/bin/ocrmypdf" if x == "ocrmypdf" else None), \
+                 mock.patch("subprocess.run", side_effect=lambda cmd, **kw: seen_cmds.append(cmd)):
+                convert_pdf.run_ocr(curve_pdf, os.path.join(work, "mock-ocr.pdf"))
+            check("ocr: primary ocrmypdf uses --force-ocr --oversample 400 -l eng",
+                  bool(seen_cmds) and seen_cmds[0][:6] == ["ocrmypdf", "--force-ocr", "--oversample", "400", "-l", "eng"])
+            if shutil.which("pdftoppm") and shutil.which("tesseract"):
+                ocr_out = os.path.join(work, "curve-ocr.pdf")
+                rc, so, se = run("ocr", curve_pdf, "--out", ocr_out)
+                ocr_rep = json.loads(so) if so.strip().startswith("{") else {}
+                rc_p, so_p, _ = run("plan", ocr_out, "--work", os.path.join(work, "work-ocr"))
+                ocr_plan = json.loads(so_p) if so_p.strip().startswith("{") else {}
+                check("ocr: fallback pdftoppm+tesseract creates searchable PDF and preserves bookmarks",
+                      rc == 0 and os.path.isfile(ocr_out) and ocr_rep.get("outline_preserved") is True
+                      and convert_pdf.read_outline(ocr_out) == [("Chapter 1", 1, 1), ("Chapter 2", 2, 1)]
+                      and rc_p == 0 and not ocr_plan.get("pages_without_text"))
         except ImportError:
             pass
     ok = all(results)
