@@ -1902,6 +1902,64 @@ def cmd_build(a):
     sys.exit(0 if status == "PASS" else 2)
 
 
+def cmd_editing_test(a):
+    """Package one disposable HTML page for testing SharePoint's native editor."""
+    if os.path.exists(a.site_root) and os.listdir(a.site_root):
+        sys.exit("ERROR: choose a new or empty --site-root for the editing trial")
+    folder = "HTML-Editing-Test"
+    pages = f"SitePages/{folder}"
+    local = f"{pages}/index.html"
+    os.makedirs(os.path.join(a.site_root, pages), exist_ok=True)
+    sentences = [
+        "Open the register and find the request number.",
+        "Check the date and enter the name of the reviewer.",
+        "Save the entry and return to the register.",
+    ]
+    paragraphs = "".join(f"<p>{text}</p>" for text in sentences)
+    page = f"""<!DOCTYPE html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SharePoint HTML editing trial</title>
+<style>{render_outputs.build_css()}</style>
+</head>
+<body>
+<div class="layout"><main id="main"><article>
+<h1>SharePoint HTML editing trial</h1>
+<p>In Edit mode, repeat the same tasks in A, B and C. Record which actions work for each sample.</p>
+<ol>
+<li>Place the cursor before “date” and type “review ”. Move across a paragraph boundary with the arrow keys.</li>
+<li>Try Enter and Shift+Enter after the first sentence. Undo each change.</li>
+<li>After the second sentence, try adding a heading and a paragraph. Paste two paragraphs from Word.</li>
+<li>Delete the new content without changing the next sentence. Keep the word “review”.</li>
+</ol>
+<h2>A — Separate paragraphs</h2>
+{paragraphs}
+<section>
+<h2>B — Grouped paragraphs</h2>
+<div class="section-content">{paragraphs}</div>
+</section>
+<h2>C — One block with line breaks</h2>
+<div>{"<br><br>".join(sentences)}</div>
+<h2>Check saved changes</h2>
+<p>Save and exit. Reopen the draft and check each sample for “review date”. Publish the trial page and check it again.</p>
+</article></main></div>
+</body></html>
+"""
+    with open(os.path.join(a.site_root, local), "w", encoding="utf-8") as f:
+        f.write(page)
+    checks = check_links.check_output(a.site_root, pdf_copied=False)
+    plan = {"status": "PASS" if checks["ok"] else "FAIL", "pages_path": pages,
+            "assets_path": f"SiteAssets/{folder}", "design_system": None, "reference_only": [],
+            "upload": [{"local": local, "library": "SitePages", "folder": folder, "file": "index.html"}],
+            "link_check": checks}
+    with open(os.path.join(a.site_root, "publish-plan.json"), "w", encoding="utf-8") as f:
+        json.dump(plan, f, indent=2)
+    print(json.dumps(plan, indent=2))
+    sys.exit(0 if checks["ok"] else 2)
+
+
 # ---------------------------------------------------------------- publish (SharePoint split layout)
 def cmd_publish(a):
     """Split a finished HTML build into the SharePoint layout and rewrite every link to match.
@@ -2051,7 +2109,7 @@ def cmd_publish(a):
     toc_re = re.compile(r'<nav class="toc" aria-label="Contents">(.*?)</nav>', re.S)
     toc_js_rel = quote(rel_from_pages(f"{assets_rel}/toc.js"), safe="/.-_~")
     toc_template = None
-    if not getattr(a, "inline_toc", False) and "index.html" in html_files:
+    if getattr(a, "shared_toc", False) and "index.html" in html_files:
         with open(os.path.join(src, "index.html"), encoding="utf-8") as f:
             m_toc = toc_re.search(f.read())
         if m_toc:
@@ -2248,6 +2306,9 @@ def main():
     b.add_argument("--org", default="", help="html only: organization or branch name shown in the header and footer (optional)")
     b.add_argument("--doc-date", default="", help="html only: document date shown in the footer, e.g. 'September 2026' (optional)")
     b.set_defaults(fn=cmd_build)
+    trial = sub.add_parser("editing-test", help="package a standalone SharePoint HTML editing comparison")
+    trial.add_argument("--site-root", required=True, help="dedicated test mirror folder")
+    trial.set_defaults(fn=cmd_editing_test)
     u = sub.add_parser("publish", help="split an HTML build into the SharePoint layout: .html to Site Pages, everything else to Site Assets")
     u.add_argument("build", help="finished html build folder (status PASS)")
     u.add_argument("--site-root", required=True, help="local folder for the site mirror (created; a numeric suffix is added if it is not empty)")
@@ -2266,7 +2327,10 @@ def main():
     u.add_argument("--link-css", action="store_true", help="link style.css from Site Assets instead of embedding it in every page (embedding is the default: SharePoint's file viewer does not load linked stylesheets)")
     u.add_argument("--site-home", default="", help="legacy ignored option: 'Label|SitePages/TopicHome.aspx'")
     u.add_argument("--parent", action="append", default=[], help="legacy ignored option (repeatable): 'Label|SitePages/Manuals/CEIS/index.html'")
-    u.add_argument("--inline-toc", action="store_true", help="keep static per-page <nav class=\"toc\"> HTML instead of extracting a shared SiteAssets/<folder>/toc.js")
+    toc = u.add_mutually_exclusive_group()
+    toc.add_argument("--inline-toc", dest="shared_toc", action="store_false", help="keep navigation in each HTML page (default)")
+    toc.add_argument("--shared-toc", action="store_true", help="legacy toc.js replaces sidebar content at runtime and can mask edits")
+    u.set_defaults(shared_toc=False)
     u.add_argument("--include-report", action="store_true", help="also publish internal validation.html and validation.json to SharePoint (omitted by default)")
     g = u.add_mutually_exclusive_group()
     g.add_argument("--pdf-path", default="", help="ASK THE USER. Site-relative path of the source PDF ALREADY on the site, e.g. Manuals/ceis-manual.pdf (linked, not uploaded again)")

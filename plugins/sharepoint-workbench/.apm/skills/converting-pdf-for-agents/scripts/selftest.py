@@ -318,17 +318,38 @@ def main():
             allhtml = "".join(open(os.path.join(d, hf), encoding="utf-8").read() for hf in topic_files + ["index.html"])
             check("html: manual navigation, footer, skip link and breadcrumb present",
                   all(x in allhtml for x in ('<a href="index.html">Manual Home</a>', 'class="subheader"', '<footer class="bc">', 'class="skip"', 'aria-label="Breadcrumb"', 'aria-current="page"')) and '<header class="bc">' in allhtml and 'src="bc-logo.png"' in allhtml)
+            trial = tempfile.mkdtemp(prefix="editing-test-", dir=work)
+            rc, so, se = run("editing-test", "--site-root", trial)
+            check("editing trial: package passes", rc == 0, se or so)
+            if rc == 0:
+                entries = json.loads(so)["upload"]
+                check("editing trial: only the isolated page is uploaded",
+                      [e["local"] for e in entries] == ["SitePages/HTML-Editing-Test/index.html"])
+                with open(os.path.join(trial, entries[0]["local"]), encoding="utf-8") as f:
+                    sample = f.read()
+                check("editing trial: compare identical text in three structures",
+                      sample.count("Open the register") == 3 and sample.count("<p>Open the register") == 2
+                      and sample.count('<div class="section-content"><p>') == 1
+                      and sample.count("<br><br>") == 2 and "<script" not in sample)
+                rc, _, se = run("editing-test", "--site-root", trial)
+                check("editing trial: protects existing work", rc != 0 and "new or empty" in se)
             site = os.path.join(work, "publish")
             rc, so, se = run("publish", d, "--site-root", site, "--folder", "Manuals/Test", "--no-site-pdf", "--no-design-system")
             check("publish: local package passes", rc == 0, se or so)
             if rc == 0:
                 pages = os.path.join(site, "SitePages", "Manuals", "Test")
-                assets = os.path.join(site, "SiteAssets", "Manuals", "Test")
-                check("publish: shared sidebar script exists", os.path.isfile(os.path.join(assets, "toc.js")))
+                check("publish: default plan omits shared script", "toc.js" not in so)
                 for hf in ["index.html", topic_files[0]]:
                     page = open(os.path.join(pages, hf), encoding="utf-8").read()
                     nav = re.search(r'<nav class="toc"[^>]*>(.*?)</nav>', page, re.S)
                     check(f"publish: {hf} navigation works without scripts", bool(nav and '<a href=' in nav.group(1) and 'aria-current="page"' in nav.group(1)))
+                    check(f"publish: {hf} has static article content and no scripts",
+                          "<article>" in page and "<h1>" in page and "<script" not in page.lower())
+                legacy = os.path.join(work, "publish-shared")
+                rc, so, se = run("publish", d, "--site-root", legacy, "--folder", "Manuals/Test",
+                                 "--no-site-pdf", "--no-design-system", "--shared-toc")
+                check("publish: optional shared sidebar script exists", rc == 0 and
+                      os.path.isfile(os.path.join(legacy, "SiteAssets", "Manuals", "Test", "toc.js")), se or so)
             logo_site = os.path.join(work, "publish-logo")
             rc, so, se = run("publish", d, "--site-root", logo_site, "--folder", "Manuals/Test",
                              "--no-site-pdf", "--no-design-system", "--logo-path", "SiteAssets/Branding/sheriff.png",
