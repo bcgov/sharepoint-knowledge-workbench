@@ -36,12 +36,17 @@ def topic_id(entry):
     return os.path.splitext(entry["file"])[0]
 
 
+def is_docx(name):
+    return str(name).lower().endswith(".docx")
+
+
 def page_range(e):
     return str(e["start_page"]) if e["start_page"] == e["end_page"] else f"{e['start_page']}-{e['end_page']}"
 
 
-def pages_label(e):
-    return f"PDF page {e['start_page']}" if e["start_page"] == e["end_page"] else f"PDF pages {e['start_page']}-{e['end_page']}"
+def pages_label(e, source_name=""):
+    noun = "Section" if is_docx(source_name) else "PDF page"
+    return f"{noun} {e['start_page']}" if e["start_page"] == e["end_page"] else f"{noun}s {e['start_page']}-{e['end_page']}"
 
 
 LISTISH = re.compile(r"^([•▪●◦·\-–*]|\d{1,2}[.)]|[a-z][.)])\s+")
@@ -88,7 +93,7 @@ def keywords(e, k=8):
 
 
 def pdf_link(pdf_name, page):
-    return f"{quote(pdf_name)}#page={page}"
+    return quote(pdf_name) if is_docx(pdf_name) else f"{quote(pdf_name)}#page={page}"
 
 
 # ----------------------------------------------------------------------------- agent-optimized Markdown
@@ -127,7 +132,7 @@ def write_agent_md_pages(stage, pages_list, title, pdf_name, n_pages, body_to_md
         if next_e:
             nav.append(f"[Next: {next_e['title']}]({next_e['file']})")
         head = (f"# {e['title']}\n\n"
-                f"> **Source:** {pdf_name}, {pages_label(e)} · Topic {k + 1} of {total}\n"
+                f"> **Source:** {pdf_name}, {pages_label(e, pdf_name)} · Topic {k + 1} of {total}\n"
                 f"> **Summary:** {e['summary']}\n\n")
         with open(os.path.join(stage, e["file"]), "w", encoding="utf-8") as f:
             f.write("\n".join(fm) + "\n\n" + head + body + "\n---\n" + " | ".join(nav) + "\n")
@@ -166,27 +171,32 @@ def chunk_body(body, max_chars=1800):
 
 def write_agent_md_index(stage, entries, pages_list, title, pdf_name, n_pages, status, notes):
     first = pages_list[0]["summary"] if pages_list else title
-    fm = ["---", "type: pdf-index", f"title: {yq(title)}", f"source_file: {yq(pdf_name)}",
+    unit = "sections" if is_docx(pdf_name) else "pages"
+    verbatim_note = ("Content is copied from the Word document unchanged." if is_docx(pdf_name)
+                     else "Page text is copied from the PDF unchanged.")
+    fm = ["---", "type: docx-index" if is_docx(pdf_name) else "type: pdf-index",
+          f"title: {yq(title)}", f"source_file: {yq(pdf_name)}",
           f"source_pages: {n_pages}", f"topic_count: {len(pages_list)}",
           f"summary: {yq(first)}", f"conversion_status: {yq(status)}",
           'chunks_file: "chunks.jsonl"', "---"]
     out = ["\n".join(fm), "", f"# {title}", "",
-           f"> Converted from {pdf_name} ({n_pages} pages) into {len(pages_list)} topic pages. "
-           "Page text is copied from the PDF unchanged.", "",
+           f"> Converted from {pdf_name} ({n_pages} {unit}) into {len(pages_list)} topic pages. "
+           f"{verbatim_note}", "",
            "## How to use this knowledge", "",
            "- Read this index first; each entry has a one-line description and a link.",
            "- Every topic file starts with YAML front matter (`topic_id`, `page_start`, `page_end`, `summary`, "
-           "`keywords`, `previous`, `next`). Cite as `source_file` + page range.",
-           "- `chunks.jsonl` holds the same text split into retrieval-sized chunks with their heading path and pages.",
+           "`keywords`, `previous`, `next`). Cite as `source_file` + range.",
+           "- `chunks.jsonl` holds the same text split into retrieval-sized chunks with their heading path and range.",
            "- Tables are kept as Markdown pipe tables. Images are extracted to `images/` and embedded with alt text; "
            "pictures that could not be extracted are marked in the page.", "",
            "## Topics", ""]
     for e in entries:
         pad = "  " * (max(e["level"], 1) - 1)
+        lbl = pages_label(e, pdf_name)
         if e["group"]:
-            out.append(f"{pad}- **{e['title']}** (group, {pages_label(e)})")
+            out.append(f"{pad}- **{e['title']}** (group, {lbl})")
         else:
-            out.append(f"{pad}- [{e['title']}]({e['file']}) ({pages_label(e)}): {e['summary']}")
+            out.append(f"{pad}- [{e['title']}]({e['file']}) ({lbl}): {e['summary']}")
     if any(e["source"] == "ai" for e in entries):
         out += ["", "> Some topic boundaries were proposed by AI and confirmed by a person."]
     if notes:
@@ -481,6 +491,8 @@ def _shell(doc_title, page_title, sidebar, main, pdf_name, description="", crumb
     org = f'<span class="org">{_html.escape(SITE["org"])}</span>' if SITE["org"] else ""
     when = f" ({_html.escape(SITE['date'])})" if SITE["date"] else ""
     foot_org = f"{_html.escape(SITE['org'])}. " if SITE["org"] else ""
+    orig_label = "Original Document" if is_docx(pdf_name) else "Original PDF"
+    record_note = "The source Word document is the source of record." if is_docx(pdf_name) else "The PDF is the source of record."
     return (f'<!DOCTYPE html>\n<html lang="en-CA">\n<head>\n<meta charset="utf-8">\n'
             f'<meta name="viewport" content="width=device-width, initial-scale=1">\n{desc}\n'
             f'<title>{_html.escape(page_title)} - {_html.escape(doc_title)}</title>\n'
@@ -488,10 +500,10 @@ def _shell(doc_title, page_title, sidebar, main, pdf_name, description="", crumb
             f'<a class="skip" href="#main">Skip to main content</a>\n'
             f'<header class="bc"><div class="in"><img class="bc-logo" src="bc-logo.png" alt="Government of British Columbia"><span class="manual-title">{_html.escape(doc_title)}</span>{org}</div></header>\n'
             f'<div class="subheader"><div class="in"><a href="index.html">Manual Home</a>'
-            f'<a href="{quote(pdf_name)}">Original PDF</a></div></div>\n'
+            f'<a href="{quote(pdf_name)}">{orig_label}</a></div></div>\n'
             f'<div class="layout">\n{sidebar}\n<main id="main">\n{crumbs}\n{main}\n</main>\n</div>\n'
             f'<footer class="bc"><div class="in">{foot_org}{_html.escape(doc_title)}{when}. '
-            f'The PDF is the source of record.</div></footer>\n'
+            f'{record_note}</div></footer>\n'
             f'</body>\n</html>\n')
 
 
@@ -517,7 +529,7 @@ def write_html_pages(stage, entries, pages_list, title, pdf_name, n_pages, body_
             par = e["parent"]
             trail.append(_html.escape(par["title"]) if par["group"] else
                          f'<a href="{par["file"]}">{_html.escape(par["title"])}</a>')
-        tags = [f'<span class="tag">{pages_label(e)}</span>', f'<span class="tag">Topic {k + 1} of {total}</span>']
+        tags = [f'<span class="tag">{pages_label(e, pdf_name)}</span>', f'<span class="tag">Topic {k + 1} of {total}</span>']
         if e["tables"]:
             tags.append(f'<span class="tag">{e["tables"]} table{"s" if e["tables"] != 1 else ""}</span>')
         if e["images"]:
@@ -537,7 +549,7 @@ def write_html_pages(stage, entries, pages_list, title, pdf_name, n_pages, body_
                 f'<p class="meta">{"".join(tags)}</p>\n<div class="callout">{_html.escape(e["summary"])}</div>\n'
                 f'{toc}\n{body_html}\n</article>\n{pager}\n'
                 f'<p class="source">Source: <a href="{pdf_link(pdf_name, e["start_page"])}">{_html.escape(pdf_name)}</a>, '
-                f'{pages_label(e)}.</p>')
+                f'{pages_label(e, pdf_name)}.</p>')
         with open(os.path.join(stage, e["file"]), "w", encoding="utf-8") as f:
             f.write(_shell(title, e["title"], _sidebar(title, entries, e["file"]), main, pdf_name, e["summary"],
                            _crumbs(title, trail, e["title"])))
@@ -546,11 +558,13 @@ def write_html_pages(stage, entries, pages_list, title, pdf_name, n_pages, body_
 def write_html_index(stage, entries, pages_list, title, pdf_name, n_pages, status, notes, args):
     cards = "".join(
         f'<li class="card"><a href="{e["file"]}">{_html.escape(e["title"])}</a>'
-        f'<p>{_html.escape(e["summary"])}</p><p class="meta">{pages_label(e)}</p></li>'
+        f'<p>{_html.escape(e["summary"])}</p><p class="meta">{pages_label(e, pdf_name)}</p></li>'
         for e in pages_list)
     tables = sum(e["tables"] for e in pages_list)
     figs = sum(e["images"] for e in pages_list)
-    tags = (f'<span class="tag">{n_pages} PDF pages</span><span class="tag">{len(pages_list)} topics</span>'
+    unit = "sections" if is_docx(pdf_name) else "PDF pages"
+    orig_btn = "Open the original document" if is_docx(pdf_name) else "Open the original PDF"
+    tags = (f'<span class="tag">{n_pages} {unit}</span><span class="tag">{len(pages_list)} topics</span>'
             f'<span class="tag">{tables} tables</span><span class="tag">{figs} figures</span>')
     ai = ('<div class="callout warn">Some topic boundaries were proposed by AI and confirmed by a person.</div>'
           if any(e["source"] == "ai" for e in entries) else "")
@@ -561,7 +575,7 @@ def write_html_index(stage, entries, pages_list, title, pdf_name, n_pages, statu
         notes_html = f"\n<h2>Not converted</h2>\n{items_html}"
     main = (f'<article>\n<h1>{_html.escape(title)}</h1>\n<p class="meta">{tags}</p>\n'
             f'<p>Browse the topics below.</p>\n{ai}\n'
-            f'<p>{first}<a class="btn sec" href="{quote(pdf_name)}">Open the original PDF</a></p>\n<h2>Topics</h2>\n'
+            f'<p>{first}<a class="btn sec" href="{quote(pdf_name)}">{orig_btn}</a></p>\n<h2>Topics</h2>\n'
             f'<ul class="grid">{cards}</ul>{notes_html}\n</article>')
     desc = pages_list[0]["summary"] if pages_list else title
     with open(os.path.join(stage, "index.html"), "w", encoding="utf-8") as f:

@@ -518,6 +518,96 @@ def main():
                       and rc_p == 0 and not ocr_plan.get("pages_without_text"))
         except ImportError:
             pass
+        # Word (.docx) pipeline test: headings, nested lists, colspan table, hyperlink, and embedded image
+        try:
+            from docx import Document as DocxDoc
+            from docx.oxml import OxmlElement
+            from docx.oxml.ns import qn as docx_qn
+            from PIL import Image as PilImage
+
+            docx_path = os.path.join(work, "Glossary Sample.docx")
+            d = DocxDoc()
+            d.add_heading("Glossary Overview", level=1)
+            p_intro = d.add_paragraph("Core terminology and filing reference. See ")
+            # External hyperlink inside paragraph
+            r_id = p_intro.part.relate_to(
+                "https://www2.gov.bc.ca/gov/content/justice",
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+                is_external=True,
+            )
+            hl = OxmlElement("w:hyperlink")
+            hl.set(docx_qn("r:id"), r_id)
+            h_run = OxmlElement("w:r")
+            h_txt = OxmlElement("w:t")
+            h_txt.text = "Justice Portal"
+            h_run.append(h_txt)
+            hl.append(h_run)
+            p_intro._p.append(hl)
+            p_intro.add_run(" for updates.")
+
+            d.add_paragraph("Primary bullet item", style="List Bullet")
+            d.add_paragraph("Second bullet item", style="List Bullet")
+            d.add_paragraph("Step one filing", style="List Number")
+            d.add_paragraph("Step two review", style="List Number")
+
+            d.add_heading("Fees and Forms", level=2)
+            tbl = d.add_table(rows=3, cols=2)
+            tbl.cell(0, 0).merge(tbl.cell(0, 1))
+            tbl.cell(0, 0).text = "Filing Schedule"
+            tbl.cell(1, 0).text = "Form"
+            tbl.cell(1, 1).text = "Description"
+            tbl.cell(2, 0).text = "Form 1"
+            tbl.cell(2, 1).text = "Notice of claim submission."
+
+            d.add_heading("Embedded Figure", level=1)
+            d.add_paragraph("Diagram illustrating step flow.")
+            fig_png = os.path.join(work, "docx-fig.png")
+            PilImage.new("RGB", (140, 96), (26, 90, 150)).save(fig_png)
+            d.add_picture(fig_png)
+            d.save(docx_path)
+
+            rc_dc, so_dc, _ = run("check")
+            check("check: reports python-docx OK", rc_dc == 0 and "python-docx" in so_dc and "OK" in so_dc)
+
+            dx_work = os.path.join(work, "work-docx")
+            rc_dp, so_dp, se_dp = run("plan", docx_path, "--work", dx_work, "--title", "Glossary Sample")
+            dp = json.loads(so_dp) if so_dp.strip().startswith("{") else {}
+            check("docx plan: maps Heading 1/2 styles into topics",
+                  rc_dp == 0 and dp.get("source_kind") == "docx" and dp.get("topic_source") == "docx-headings"
+                  and dp.get("topics_found") == 3, se_dp)
+
+            dx_md_out = os.path.join(work, "out-docx-md")
+            rc_dmb, so_dmb, se_dmb = run(
+                "build", docx_path, "--topics", dp["topics_file"], "--out", dx_md_out,
+                "--title", "Glossary Sample", "--format", "agent-md"
+            )
+            dmb = json.loads(so_dmb) if so_dmb.strip().startswith("{") else {}
+            dmb_dir = dmb.get("output_dir", "")
+            md_files = [open(os.path.join(dmb_dir, f), encoding="utf-8").read()
+                        for f in os.listdir(dmb_dir) if f.endswith(".md")] if os.path.isdir(dmb_dir) else []
+            check("docx agent-md: PASS, keeps links/lists/tables/images and omits #page=",
+                  rc_dmb == 0 and dmb.get("status") == "PASS" and dmb.get("tables") == 1
+                  and dmb.get("images", {}).get("unique_files") == 1
+                  and not any("#page=" in txt for txt in md_files)
+                  and any("Justice Portal" in txt and "1. Step one filing" in txt for txt in md_files), se_dmb)
+
+            dx_hl_out = os.path.join(work, "out-docx-html")
+            rc_dhb, so_dhb, se_dhb = run(
+                "build", docx_path, "--topics", dp["topics_file"], "--out", dx_hl_out,
+                "--title", "Glossary Sample", "--format", "html"
+            )
+            dhb = json.loads(so_dhb) if so_dhb.strip().startswith("{") else {}
+            dhb_dir = dhb.get("output_dir", "")
+            html_files_dx = [open(os.path.join(dhb_dir, f), encoding="utf-8").read()
+                             for f in os.listdir(dhb_dir) if f.endswith(".html")] if os.path.isdir(dhb_dir) else []
+            check("docx html: PASS, renders colspan table, Original Document label, and omits #page=",
+                  rc_dhb == 0 and dhb.get("status") == "PASS"
+                  and dhb.get("link_check", {}).get("status") == "PASS"
+                  and not any("#page=" in txt for txt in html_files_dx)
+                  and any("Original Document" in txt for txt in html_files_dx)
+                  and any('colspan="2"' in txt for txt in html_files_dx), se_dhb)
+        except ImportError:
+            pass
     ok = all(results)
     print(f"\n{sum(results)}/{len(results)} checks passed. Output kept in {work}")
     return 0 if ok else 1

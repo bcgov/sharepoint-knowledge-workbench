@@ -1,12 +1,12 @@
 ---
 name: converting-pdf-for-agents
 plugin: sharepoint-workbench
-description: Converts a text-layer PDF, or a folder of PDFs, into either agent-optimized Markdown (front matter, stable headings, one topic per page, linked index, tables and images kept, chunks.jsonl) or a static HTML5 site styled to the B.C. Design System (navigation, styled tables, figures, BC Sans typography, WCAG 2.1 AA), with dry-run-first PnP PowerShell publication to SharePoint Online (SitePages + SiteAssets) using workbench .psd1 connection configs. Asks which output format is wanted unless the user already said (e.g. "convert to html"). Topics come from PDF bookmarks or heading sizes, or are proposed by the agent and confirmed by the user. Use when the user wants to convert, split, restructure or prepare a PDF for agents, knowledge bases or reading as static HTML or Markdown, or publish a converted PDF HTML site to SharePoint Online. Not for scanned PDFs needing OCR.
+description: Supports conversion of PDF or Word (.docx) documents into either agent-optimized Markdown (front matter, stable headings, one topic per page, linked index, tables and images kept, chunks.jsonl) or a static HTML5 site styled to the B.C. Design System (navigation, styled tables, figures, BC Sans typography, WCAG 2.1 AA), with opt-in OCR for scanned/curve-only PDFs and dry-run-first PnP PowerShell publication to SharePoint Online (SitePages + SiteAssets) using workbench .psd1 connection configs. Asks which output format is wanted unless the user already said (e.g. "convert to html"). Topics come from PDF bookmarks, heading font sizes, or Word heading styles (.docx), or are proposed by the agent and confirmed by the user. Use when the user wants to convert, split, restructure or prepare a PDF or Word (.docx) document for agents, knowledge bases or reading as static HTML or Markdown, or publish a converted document site to SharePoint Online.
 ---
 
-# Converting PDF for Agents
+# Converting PDF & Word Documents for Agents
 
-Turns a text-layer PDF into topic pages plus an index, in **agent-optimized Markdown** (`--format agent-md`) or **B.C. Design System static HTML5** (`--format html`), with dry-run-first **PnP PowerShell** publication to SharePoint Online (`SitePages` + `SiteAssets`) using `.psd1` connection configs.
+Turns a text-layer PDF (with opt-in OCR) or Word (`.docx`) document into topic pages plus an index, in **agent-optimized Markdown** (`--format agent-md`) or **B.C. Design System static HTML5** (`--format html`), with dry-run-first **PnP PowerShell** publication to SharePoint Online (`SitePages` + `SiteAssets`) using `.psd1` connection configs.
 
 ## Contents
 
@@ -14,7 +14,7 @@ Turns a text-layer PDF into topic pages plus an index, in **agent-optimized Mark
 
 ## Constraints
 
-- Text-layer PDFs by default; pages without text are reported, never guessed (no default OCR). For scanned or vector-outlined (curve-only) PDFs, use opt-in `convert_pdf.py ocr` or `--ocr` on `plan`/`build`.
+- Text-layer PDFs and `.docx` files by default; install Python dependencies from `requirements.txt` (`uv pip compile requirements.in -o requirements.txt`). Pages without PDF text are reported, never guessed; for scanned/curve-only PDFs, use opt-in `convert_pdf.py ocr` or `--ocr`. For `.docx`, section links omit `#page=N`.
 - Know the output format first: ask `(a) agent-md` vs `(b) html` unless already specified.
 - Page text is copied unchanged; review the proposed topic titles and page numbers with the user before every build, including strong-structure requests. Inspect the printed contents when present and report suspicious or duplicated extracted text rather than silently correcting it.
 - `check_links.py` passing (`PASS`) verifies links and headings, not table/callout geometry or reading order—always run the hybrid review and local browser spot-check before publishing.
@@ -25,9 +25,9 @@ Turns a text-layer PDF into topic pages plus an index, in **agent-optimized Mark
 
 ```bash
 python scripts/convert_pdf.py check
-python scripts/convert_pdf.py plan  <in>/Doc.pdf --work <job>/work
-python scripts/convert_pdf.py ocr   <in>/Scanned.pdf --out <job>/work/Scanned-ocr.pdf   # opt-in OCR only when needed
-python scripts/convert_pdf.py build <in>/Doc.pdf --topics <job>/work/topics.xlsx --out <job>/out --title "Doc" --format html   # or: agent-md
+python scripts/convert_pdf.py plan  <in>/Doc.pdf --work <job>/work      # or Doc.docx
+python scripts/convert_pdf.py ocr   <in>/Scanned.pdf --out <job>/work/Scanned-ocr.pdf   # opt-in PDF OCR only
+python scripts/convert_pdf.py build <in>/Doc.pdf --topics <job>/work/topics.xlsx --out <job>/out --title "Doc" --format html   # or Doc.docx / agent-md
 python scripts/convert_pdf.py publish <job>/out/<doc> --site-root <job>/sp --folder Manuals/CEIS --pdf-path Manuals/ceis-manual.pdf --no-design-system
 ```
 
@@ -53,7 +53,8 @@ python scripts/convert_pdf.py verify <job>/sp --online <job>/sp/online.json
 
 | Script | Purpose |
 |---|---|
-| `scripts/convert_pdf.py` | `check`, `ocr` (opt-in), `plan`, `build`, `publish`, `verify` CLI |
+| `scripts/convert_pdf.py` | `check`, `ocr` (opt-in PDF OCR), `plan`, `build`, `publish`, `verify` CLI (`.pdf` & `.docx`) |
+| `scripts/docx_extract.py` | Pure-Python `.docx` heading, list, `colspan`/`rowspan` table, link & image extractor |
 | `scripts/render_outputs.py` | Deterministic `agent-md` (`chunks.jsonl`) and B.C. Design System `html` writers |
 | `scripts/check_links.py` | Mandatory link, `#anchor`, `<pdf>#page=N`, and heading-level validator |
 | `scripts/Publish-PdfHtmlSite.ps1` | PnP.PowerShell publisher for `publish-plan.json` using `.psd1` config (`-ConfigPath` / `-SiteUrl`) |
@@ -70,5 +71,6 @@ python scripts/convert_pdf.py verify <job>/sp --online <job>/sp/online.json
 ## References
 
 - [conversion-rules.md](references/conversion-rules.md): `topics.xlsx` schema, weak-PDF topic rules, image extraction, limits.
+- [docx-conversion.md](references/docx-conversion.md): `.docx` heading mapping, numbered/bulleted lists, tables, images, and `requirements.txt` dependencies.
 - [output-formats-and-design.md](references/output-formats-and-design.md): `agent-md` / `html` layouts, B.C. Design System v5.1.0 tokens, WCAG 2.1 AA, link check rules.
 - [sharepoint-publishing.md](references/sharepoint-publishing.md): `SitePages` / `SiteAssets` split, shared `--design-system` CSS, `Publish-PdfHtmlSite.ps1`, fallback mode.

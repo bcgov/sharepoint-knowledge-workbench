@@ -117,8 +117,8 @@ def check_output(folder, pdf_copied=True, pdf_pages=None):
             tpath = os.path.normpath(os.path.join(base, target))
             if not os.path.exists(tpath):
                 msg = f"{rel}: link target missing: {link}"
-                if target.lower().endswith(".pdf") and not pdf_copied:
-                    warns.append(msg + " (PDF not copied; place it beside the pages)")
+                if target.lower().endswith((".pdf", ".docx")) and not pdf_copied:
+                    warns.append(msg + " (source document not copied; place it beside the pages)")
                 else:
                     broken.append(msg)
                 continue
